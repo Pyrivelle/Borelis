@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "mode": "patch",
+  "utc": "2026-12-14T00:10:00Z",
+  "targets": [
+    {"id": "V001", "lon": 28.484, "lat": 76.228, "headingDeg": 44, "speedKn": 11.8},
+    {"id": "V009", "rescue": {"task": "前往现场"}}
+  ]
+}

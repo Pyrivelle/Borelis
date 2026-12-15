@@ -1,0 +1,57 @@
+# External SDKs, map data and local prototype archive
+/.deps/
+/10m_physical/
+/HTML/
+*.shp
+*.shx
+*.dbf
+*.prj
+*.cpg
+*.shp.xml
+*.qix
+
+# Generated builds, deployments and captures
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+/outputs/
+/shots/
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/CMakeUserPresets.json
+/compile_commands.json
+*.obj
+*.lib
+*.pdb
+*.exe
+*.dll
+*.zip
+*.log
+
+# Local situation data, reports and credentials
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.bak
+*.pem
+*.key
+*.pfx
+.env
+.env.*
+!.env.example
+
+# Editor and OS state
+.vs/
+.vscode/
+.idea/
+*.user
+*.user.*
+*.suo
+~$*
+.DS_Store
+Thumbs.db

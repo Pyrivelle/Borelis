@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Borelis 02 目标数据 v1",
+  "description": "UTF-8，一条消息一个对象。增量合并后还要按对象类型、现有对象、唯一 ID、时钟和站点关联进行业务校验。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "mode", "utc", "targets"],
+  "properties": {
+    "version": { "const": 1 },
+    "mode": { "enum": ["snapshot", "patch"] },
+    "utc": { "$ref": "#/$defs/utc" },
+    "ownShipId": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100000,
+      "items": { "$ref": "#/$defs/record" }
+    }
+  },
+  "if": { "properties": { "mode": { "const": "snapshot" } } },
+  "then": { "properties": { "targets": { "items": { "$ref": "#/$defs/full" } } } },
+  "else": {
+    "properties": {
+      "ownShipId": false,
+      "targets": { "items": { "properties": { "updatedUtc": false } } }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+    "utc": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,3})?Z$",
+      "format": "date-time"
+    },
+    "text": { "type": "string", "pattern": "\\S", "maxLength": 1024 },
+    "optionalText": { "type": "string", "maxLength": 1024 },
+    "count": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "dependentRequired": { "lon": ["lat"], "lat": ["lon"] },
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "type": { "enum": ["ship", "plane", "helicopter", "center", "base"] },
+        "updatedUtc": { "$ref": "#/$defs/utc" },
+        "name": { "$ref": "#/$defs/text" },
+        "lon": { "type": "number", "minimum": -180, "maximum": 180 },
+        "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+        "speedKn": { "type": "number", "minimum": 0, "maximum": 2000 },
+        "headingDeg": { "type": "number", "minimum": 0, "exclusiveMaximum": 360 },
+        "mmsi": { "type": "string", "pattern": "^[0-9]{9}$" },
+        "shipClass": { "$ref": "#/$defs/text" },
+        "crew": { "$ref": "#/$defs/count" },
+        "equipment": { "$ref": "#/$defs/optionalText" },
+        "communications": { "$ref": "#/$defs/optionalText" },
+        "navigation": { "$ref": "#/$defs/text" },
+        "link": { "$ref": "#/$defs/text" },
+        "managed": { "type": "boolean" },
+        "region": { "$ref": "#/$defs/optionalText" },
+        "contact": { "$ref": "#/$defs/optionalText" },
+        "support": { "$ref": "#/$defs/optionalText" },
+        "distress": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "utc": { "$ref": "#/$defs/utc" },
+            "emergency": { "$ref": "#/$defs/text" },
+            "risks": { "$ref": "#/$defs/optionalText" }
+          }
+        },
+        "rescue": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "stationId": { "$ref": "#/$defs/id" },
+            "task": { "$ref": "#/$defs/text" },
+            "services": { "$ref": "#/$defs/text" },
+            "capacity": { "$ref": "#/$defs/count" },
+            "iceMeters": { "type": "number", "minimum": 0, "maximum": 100 },
+            "rangeKm": { "type": "number", "minimum": 0, "maximum": 1000000 }
+          }
+        }
+      }
+    },
+    "full": {
+      "required": ["type", "name", "lon", "lat"],
+      "properties": {
+        "rescue": { "required": ["id", "stationId", "task", "services", "capacity", "rangeKm"] },
+        "distress": { "required": ["utc", "emergency"] }
+      },
+      "oneOf": [
+        {
+          "required": ["speedKn", "headingDeg", "mmsi", "shipClass", "crew", "navigation", "link"],
+          "properties": {
+            "type": { "const": "ship" },
+            "rescue": { "required": ["iceMeters"] },
+            "region": false, "contact": false, "support": false
+          }
+        },
+        {
+          "required": ["speedKn", "headingDeg", "rescue"],
+          "properties": {
+            "type": { "enum": ["plane", "helicopter"] },
+            "rescue": { "type": "object", "properties": { "iceMeters": false } },
+            "region": false, "contact": false, "support": false,
+            "mmsi": false, "shipClass": false, "crew": false, "managed": false,
+            "navigation": false, "link": false, "distress": false, "equipment": false, "communications": false
+          }
+        },
+        {
+          "properties": {
+            "type": { "enum": ["center", "base"] },
+            "speedKn": false, "headingDeg": false, "rescue": false,
+            "mmsi": false, "shipClass": false, "crew": false, "managed": false,
+            "navigation": false, "link": false, "distress": false, "equipment": false, "communications": false
+          }
+        }
+      ]
+    }
+  }
+}
