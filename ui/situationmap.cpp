@@ -7,7 +7,9 @@
 namespace borelis {
 namespace {
 QFont uiFont(int size, bool bold = false) {
-  QFont f("Microsoft YaHei UI");
+  QFont f;
+  f.setFamilies({"Microsoft YaHei UI", "Noto Sans SC"});
+  f.setStyleStrategy(QFont::NoSubpixelAntialias);
   f.setPixelSize(size);
   f.setWeight(bold ? QFont::DemiBold : QFont::Normal);
   return f;
@@ -55,60 +57,109 @@ void crosshair(QPainter &p, QPointF pt) {
 } // namespace
 SituationMap::SituationMap(QWidget *parent) : BorelisMapWidget(parent) {
   setFocusPolicy(Qt::StrongFocus);
+  animations = !QCoreApplication::arguments().contains("--no-animations");
+  clickDelay.setSingleShot(true);
+  clickDelay.setTimerType(Qt::PreciseTimer);
+  connect(&clickDelay, &QTimer::timeout, this, [this] {
+    if (!pending)
+      return;
+    auto event = *pending;
+    pending.reset();
+    if (pick && !editingTool)
+      pick(event);
+  });
   hoverDelay.setSingleShot(true);
   hoverDelay.setInterval(260);
   connect(&hoverDelay, &QTimer::timeout, this, [this] { hover(); });
   pulse.start();
   alarmTimer.setInterval(85);
-  connect(&alarmTimer, &QTimer::timeout, this, [this] { redrawSymbols(); });
-  noticeTimer.setSingleShot(true);
-  connect(&noticeTimer, &QTimer::timeout, this, [this] {
-    notice.clear();
+  connect(&alarmTimer, &QTimer::timeout, this, [this] {
+    if (pulse.elapsed() >= 3400 || !isVisible() || !showTargets)
+      alarmTimer.stop();
     redrawSymbols();
   });
+  noticeTimer.setSingleShot(true);
+  connect(&noticeTimer, &QTimer::timeout, this, [this] { dismissNotice(); });
 }
 void SituationMap::notify(QString message) {
   notice = message;
   noticeTimer.start(2500);
+  if (promptChanged)
+    promptChanged();
   redrawSymbols();
 }
-void SituationMap::changed() {
+void SituationMap::dismissNotice() {
+  noticeTimer.stop();
+  notice.clear();
+  if (promptChanged)
+    promptChanged();
+  redrawSymbols();
+}
+QString SituationMap::iceSummary() const {
+  auto a = iceData();
+  if (!a)
+    return "暂无冰图";
+  auto text = a->iceDate.toString(Qt::ISODate);
+  if (historicalIce)
+    text += " · 历史回看";
+  else if (a->iceDate < QDate::currentDate())
+    text += " · 非当日";
+  return text;
+}
+void SituationMap::cancelGesture() {
+  down = moved = ignoreRelease = false;
+  clickDelay.stop();
+  pending.reset();
+  toolClick.invalidate();
+  cancelDrag();
+  clearHover();
+}
+void SituationMap::setAnimations(bool enabled) {
+  animations = enabled;
+  if (!enabled && alarmTimer.isActive()) {
+    alarmTimer.stop();
+    redrawSymbols();
+  }
+}
+void SituationMap::changed(bool newAlert) {
   if (!manager)
     return;
-  bool alarm = false;
+  QSet<QString> active;
   for (auto &t : manager->all())
-    if (t.distress()) {
-      alarm = true;
-      break;
-    }
-  if (alarm && showTargets) {
-    if (!alarmTimer.isActive())
-      alarmTimer.start();
-  } else
+    if (distressed(t))
+      active.insert(t.id);
+  if (animations && showTargets && isVisible() &&
+      (newAlert || !(active - alarms).isEmpty())) {
+    pulse.restart();
+    alarmTimer.start();
+  } else if (active.isEmpty() || !showTargets)
     alarmTimer.stop();
+  if (active != alarms)
+    layoutCache.source = nullptr;
+  alarms = std::move(active);
   redrawSymbols();
 }
 QColor SituationMap::color(const Target &t, bool own) {
   if (t.distress())
-    return QColor("#d5283d");
+    return QColor("#ff6351");
   if (own)
-    return QColor("#005cdd");
+    return QColor("#ffdb32");
   if (t.aircraft())
-    return QColor("#6941ac");
+    return QColor("#edb4ff");
   if (t.fixed())
-    return t.kind == Kind::Center ? QColor("#104965") : QColor("#08706b");
+    return QColor("#45dfc0");
   if (t.resource())
-    return QColor("#c3540a");
-  return QColor("#235065");
+    return QColor("#ffb159");
+  return QColor("#eaf2f4");
 }
 double SituationMap::symbolAngle(const Target &t) const {
   if (t.fixed())
     return 0;
   auto ll = t.state.ll;
-  if (!isWorld())
-    return normalizedHeading(t.state.heading - ll.x() - 45);
   if (std::abs(ll.y()) > 89.9999)
-    return t.state.heading;
+    return isWorld() ? t.state.heading
+                     : normalizedHeading(t.state.heading - ll.x() - 45 +
+                                         camera().rotation + polarRotation);
   auto forward = advanceKm(ll, t.state.heading, .01);
   if (isWorld())
     forward.rx() += 360 * std::round((ll.x() - forward.x()) / 360.);
@@ -117,84 +168,53 @@ double SituationMap::symbolAngle(const Target &t) const {
       qRadiansToDegrees(std::atan2(delta.x(), -delta.y())));
 }
 void SituationMap::icon(QPainter &p, const Target &t, bool own, double angle) {
+  drawIcon(p, t, color(t, own), angle);
+}
+void SituationMap::drawIcon(QPainter &p, const Target &t, QColor ink,
+                            double angle) {
   p.save();
-  auto ink = color(t, own);
   p.setRenderHint(QPainter::Antialiasing);
   p.setBrush(ink);
-  p.setPen(QPen(Qt::white, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  const QColor edge("#0c191e");
+  p.setPen(QPen(edge, 1.55, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
   if (t.fixed()) {
-    if (t.kind == Kind::Center) {
-      p.drawEllipse(QPointF(), 10, 10);
-      p.setPen(QPen(Qt::white, 1.6));
-      p.setBrush(Qt::NoBrush);
-      p.drawEllipse(QPointF(0, -2), 1.1, 1.1);
-      p.drawLine(QPointF(-3, 5), QPointF(0, -1));
-      p.drawLine(QPointF(3, 5), QPointF(0, -1));
-      for (int side : {-1, 1})
-        p.drawArc(QRectF(-5, -7, 10, 10), side > 0 ? -43 * 16 : 137 * 16,
-                  86 * 16);
-    } else {
-      p.drawRoundedRect(QRectF(-9, -9, 18, 18), 3, 3);
-      p.setPen(QPen(Qt::white, 1.8));
-      p.setBrush(Qt::NoBrush);
-      p.drawPolyline(QPolygonF{{-5, 5}, {-5, -1}, {0, -5}, {5, -1}, {5, 5}});
-      p.drawLine(-2, 4, 2, 4);
-      p.drawLine(-2, 1, 2, 1);
-    }
+    p.drawRect(QRectF(-6, -6, 12, 12));
+    p.setBrush(edge);
+    p.setPen(Qt::NoPen);
+    if (t.kind == Kind::Base)
+      p.drawRect(QRectF(-2, -2, 4, 4));
+    else
+      p.drawEllipse(QPointF(), 2., 2.);
   } else {
     p.rotate(angle);
     if (t.kind == Kind::Plane) {
-      p.drawPolygon(QPolygonF{{0, -14},
-                              {2, -10},
-                              {2, -4},
-                              {12, 3},
-                              {12, 5},
-                              {2, 2},
-                              {1.5, 8},
-                              {5, 10},
-                              {5, 12},
-                              {0, 11},
-                              {-5, 12},
-                              {-5, 10},
-                              {-1.5, 8},
-                              {-2, 2},
-                              {-12, 5},
-                              {-12, 3},
-                              {-2, -4},
-                              {-2, -10}});
+      p.drawPolygon(QPolygonF{{0, -10},
+                              {2, -3},
+                              {9, 1},
+                              {9, 3},
+                              {1, 2},
+                              {2, 7},
+                              {-2, 7},
+                              {-1, 2},
+                              {-9, 3},
+                              {-9, 1},
+                              {-2, -3}});
     } else if (t.kind == Kind::Helicopter) {
-      p.drawPolygon(QPolygonF{{-2, -5},
-                              {2, -5},
-                              {1, 8},
-                              {5, 9},
-                              {5, 11},
-                              {-5, 11},
-                              {-5, 9},
-                              {-1, 8}});
-      p.drawRoundedRect(QRectF(-4.5, -10, 9, 14), 4.5, 4.5);
-      p.setPen(QPen(Qt::white, 3.6, Qt::SolidLine, Qt::RoundCap));
-      p.drawLine(-10, -1, 10, -6);
-      p.setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::RoundCap));
-      p.drawLine(-10, -1, 10, -6);
-    } else {
-      if (own || t.resource() || t.distress()) {
-        p.drawPolygon(
-            QPolygonF{{0, -14}, {7, -3}, {6, 10}, {-6, 10}, {-7, -3}});
-        p.rotate(-angle);
-        p.setPen(QPen(Qt::white, 2));
-        if (t.distress()) {
-          p.drawLine(0, -4, 0, 1);
-          p.drawPoint(0, 4);
-        } else if (t.resource()) {
-          p.drawLine(-3, 0, 3, 0);
-          p.drawLine(0, -3, 0, 3);
-        } else {
-          p.setBrush(Qt::white);
-          p.drawEllipse(QPointF(), 2., 2.);
-        }
-      } else
-        p.drawPolygon(QPolygonF{{0, -11}, {6, 8}, {0, 5}, {-6, 8}});
-    }
+      p.drawPolygon(QPolygonF{{-1, -4},
+                              {1, -4},
+                              {1, 6},
+                              {4, 7},
+                              {4, 9},
+                              {-4, 9},
+                              {-4, 7},
+                              {-1, 6}});
+      p.drawRoundedRect(QRectF(-3.8, -9, 7.6, 12), 3.6, 3.6);
+      p.setPen(QPen(edge, 3.5, Qt::SolidLine, Qt::RoundCap));
+      p.drawLine(-9, -1, 9, -5);
+      p.setPen(QPen(ink, 1.6, Qt::SolidLine, Qt::RoundCap));
+      p.drawLine(-9, -1, 9, -5);
+    } else
+      p.drawPolygon(QPolygonF{{0, -10}, {6, 7}, {0, 4}, {-6, 7}});
   }
   p.restore();
 }
@@ -205,18 +225,20 @@ QList<Marker> SituationMap::markers() const {
   auto &cache = layoutCache;
   auto cam = camera();
   if (cache.source == manager && cache.revision == manager->revision() &&
+      cache.frame == chartFrame() && cache.camera.rotation == cam.rotation &&
       cache.size == size() && cache.camera.center == cam.center &&
       cache.camera.zoom == cam.zoom && cache.world == isWorld() &&
-      cache.selected == selected && cache.ownShip == viewer.ownShip &&
+      cache.names == namesVisible() && cache.selected == selected &&
+      cache.ownShip == viewer.ownShip && cache.link == shipLink &&
       cache.scenario == scenario && cache.highlighted == highlighted)
     return cache.symbols;
   for (const auto &t : manager->all()) {
     if (!inDomain(t.state.ll))
       continue;
     auto anchor = screenPoint(t.state.ll);
-    if (!QRectF(rect()).adjusted(-5, -5, 5, 5).contains(anchor))
+    if (!containsChart(anchor))
       continue;
-    int priority = t.distress()             ? 0
+    int priority = distressed(t)            ? 0
                    : t.id == viewer.ownShip ? 1
                    : t.resource()           ? 2
                    : t.fixed()              ? 3
@@ -227,45 +249,55 @@ QList<Marker> SituationMap::markers() const {
                    [](auto &a, auto &b) { return a.priority < b.priority; });
   // Keep true anchors and use short leaders for coincident marks.
   Placement occupied;
-  auto bounds = QRectF(rect()).adjusted(2, 2, -2, -2);
+  auto bounds = chartClip();
+  const auto u = symbolScale();
   for (auto &m : out) {
-    if (!occupied.available(around(m.anchor, 10)) ||
-        !bounds.contains(around(m.anchor, 9))) {
+    const double extent = (m.priority < 2    ? 12
+                           : m.priority == 3 ? 6.5
+                                             : 8.5) *
+                          u;
+    if (!occupied.available(around(m.anchor, extent)) ||
+        !bounds.contains(around(m.anchor, extent))) {
       for (int j = 0; j < 24; ++j) {
         double a = (j % 8) * .7853981634;
-        auto pos =
-            m.anchor + QPointF(std::cos(a), std::sin(a)) * (24 + 17 * (j / 8));
-        if (bounds.contains(around(pos, 12)) &&
-            occupied.available(around(pos, 11))) {
+        auto pos = m.anchor +
+                   QPointF(std::cos(a), std::sin(a)) * (24 + 17 * (j / 8)) * u;
+        if (bounds.contains(around(pos, extent)) &&
+            occupied.available(around(pos, extent))) {
           m.pixel = pos;
           break;
         }
       }
     }
-    occupied.insert(around(m.pixel, 12));
+    occupied.insert(around(m.pixel, extent));
   }
   const double zoom = camera().zoom;
-  QFontMetricsF metrics(uiFont(12, true));
+  QFontMetricsF metrics(uiFont(qRound(13 * u), true));
   auto label = [&](Marker &m) {
+    if (!namesVisible())
+      return;
     auto t = manager->find(m.id);
     bool key = m.priority < 2 || m.id == selected ||
                highlighted.contains(m.id) || scenario.contains(m.id);
-    if (!key && zoom < (isWorld() ? 4. : 1.7) && m.priority >= 2)
+    if (!key && zoom < (isWorld() ? 4. : 2.) && m.priority >= 2)
       return;
     QString caption = t->name;
-    if (zoom >= (isWorld() ? 16. : 6.) && !t->fixed())
+    // Keep the association between the two vessels visible at pair-fit
+    // scale. Exact speed is still available on hover and closer zooms.
+    if (zoom >= (isWorld() ? 16. : 6.) && !t->fixed() &&
+        (shipLink.isEmpty() || zoom > (isWorld() ? 24. : 8.)))
       caption += "  " + speedText(t->state.knots);
     caption = metrics.elidedText(caption, Qt::ElideRight, 175);
-    double w = std::ceil(metrics.horizontalAdvance(caption)) + 12;
-    for (auto offset : QList<QPointF>{{16, -11},
-                                      {-w - 16, -11},
+    double w = std::ceil(metrics.horizontalAdvance(caption)) + 16 * u;
+    for (auto offset : QList<QPointF>{{27 * u, -11 * u},
+                                      {-w - 27 * u, -11 * u},
                                       {-w / 2, -37},
                                       {-w / 2, 16},
                                       {15, 7},
                                       {-w - 15, 7},
                                       {15, -29},
                                       {-w - 15, -29}}) {
-      QRectF box(m.pixel + offset, QSizeF(w, 21));
+      QRectF box(m.pixel + offset, QSizeF(w, 22 * u));
       if (bounds.contains(box) && occupied.available(box)) {
         m.label = box;
         m.caption = caption;
@@ -283,7 +315,7 @@ QList<Marker> SituationMap::markers() const {
           auto top = m.pixel.y() + side * radius - 10.;
           QRectF box(std::clamp(m.pixel.x() + w * shift, 3.,
                                 std::max(3., width() - 3. - w)),
-                     top, w, 21);
+                     top, w, 22 * u);
           if (bounds.contains(box) && occupied.available(box)) {
             m.label = box;
             m.caption = caption;
@@ -298,13 +330,26 @@ QList<Marker> SituationMap::markers() const {
   for (auto &m : out)
     if (m.id != selected)
       label(m);
-  cache = {manager,  manager->revision(), size(),      cam,      isWorld(),
-           selected, viewer.ownShip,      highlighted, scenario, out};
+  cache = {manager,
+           manager->revision(),
+           size(),
+           chartFrame(),
+           cam,
+           isWorld(),
+           namesVisible(),
+           selected,
+           viewer.ownShip,
+           shipLink,
+           highlighted,
+           scenario,
+           out};
   return out;
 }
 QString SituationMap::hit(QPointF pos) const {
+  if (!containsChart(pos))
+    return {};
   QString found;
-  double nearest = 14;
+  double nearest = std::max(14., 12. * symbolScale());
   const auto placed = markers();
   for (const auto &m : placed) {
     if (!m.label.isEmpty() && m.label.contains(pos))
@@ -328,14 +373,15 @@ void SituationMap::drawPath(QPainter &p, const QList<QPointF> &input,
   auto append = [&](QPointF q) {
     if (!isWorld() && (!inDomain(q) || !inDomain(prev))) {
       // A path selected on the world chart may pass outside the polar cap.
-      // Break it at 60N instead of projecting southern points through the pole.
+      // Break it at the current latitude limit instead of projecting southern
+      // points through the pole.
       if (inDomain(q) != inDomain(prev)) {
-        auto ratio = (rim - prev.y()) / (q.y() - prev.y());
+        auto ratio = (polarLimit() - prev.y()) / (q.y() - prev.y());
         QPointF crossing(
             std::remainder(prev.x() +
                                ratio * std::remainder(q.x() - prev.x(), 360.),
                            360.),
-            rim);
+            polarLimit());
         if (inDomain(q)) {
           path.moveTo(screenPoint(crossing));
           path.lineTo(screenPoint(q));
@@ -366,18 +412,19 @@ void SituationMap::drawPath(QPainter &p, const QList<QPointF> &input,
       append(input[i]);
   }
   p.setBrush(Qt::NoBrush);
-  p.setPen(QPen(QColor(255, 255, 255, 225), 4, Qt::SolidLine, Qt::RoundCap,
-                Qt::RoundJoin));
+  p.setPen(QPen(ink.lightness() > 130 ? QColor(11, 20, 26, 220)
+                                      : QColor(255, 255, 255, 225),
+                4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
   p.drawPath(path);
   p.setPen(QPen(ink, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
   p.drawPath(path);
 }
 QColor SituationMap::routeColor(Zone z) {
   if (z == Zone::Pack)
-    return QColor("#234fb9");
+    return QColor("#92b7ff");
   if (z == Zone::Marginal)
-    return QColor("#006960");
-  return QColor("#843682");
+    return QColor("#6be3ce");
+  return QColor("#edb4ff");
 }
 void SituationMap::drawGuides(QPainter &p, const QList<Marker> &placed) const {
   if (!showGuides || !guides || !inDomain(guides->origin))
@@ -402,7 +449,7 @@ void SituationMap::drawGuides(QPainter &p, const QList<Marker> &placed) const {
     auto text = name + "  " + QString::number(n.km, 'f', 1) + " km";
     p.setFont(uiFont(12, true));
     double w = p.fontMetrics().horizontalAdvance(text) + 16;
-    auto bounds = QRectF(rect()).adjusted(4, 4, -4, -4);
+    auto bounds = chartClip();
     for (auto offset : QList<QPointF>{{10, -12},
                                       {-10 - w, -12},
                                       {-w / 2, -35},
@@ -415,7 +462,7 @@ void SituationMap::drawGuides(QPainter &p, const QList<Marker> &placed) const {
       occupied.insert(box);
       p.setPen(QPen(Qt::white, 1));
       p.drawRoundedRect(box, 5, 5);
-      p.setPen(Qt::white);
+      p.setPen(QColor("#10181c"));
       p.drawText(box, Qt::AlignCenter, text);
       break;
     }
@@ -442,7 +489,7 @@ void SituationMap::drawTools(QPainter &p) const {
     if (q && !(tool == Tool::Box && path.size() == 2))
       path << *q;
   }
-  QColor ink("#6c38a1");
+  QColor ink("#ffdb32");
   if (tool == Tool::Box && path.size() >= 2) {
     auto a = path[0], b = path[1];
     double dx = std::remainder(b.x() - a.x(), 360.);
@@ -473,6 +520,31 @@ void SituationMap::drawTools(QPainter &p) const {
     crosshair(p, pt);
   }
 }
+void SituationMap::drawAssociation(QPainter &p) const {
+  auto a = manager->find(viewer.ownShip), b = manager->find(shipLink);
+  if (!a || !b || !inDomain(a->state.ll) || !inDomain(b->state.ll))
+    return;
+  auto start = a->state.ll, end = b->state.ll;
+  QPainterPath path;
+  path.moveTo(screenPoint(start));
+  if (isWorld() && std::abs(end.x() - start.x()) > 180.) {
+    double edge = start.x() > 0 ? 180. : -180.;
+    double span = end.x() + 2 * edge - start.x();
+    double y = start.y() + (end.y() - start.y()) *
+                               (span == 0 ? .5 : (edge - start.x()) / span);
+    path.lineTo(screenPoint({edge, y}));
+    path.moveTo(screenPoint({-edge, y}));
+  }
+  path.lineTo(screenPoint(end));
+  const QColor ink(assisting ? "#55dbc0" : "#ffdb32");
+  p.save();
+  p.setBrush(Qt::NoBrush);
+  QPen pen(ink, 2 * symbolScale());
+  pen.setDashPattern({4., 3.});
+  p.setPen(pen);
+  p.drawPath(path);
+  p.restore();
+}
 void SituationMap::paintSymbols(QPainter &p) {
   if (!manager)
     return;
@@ -500,14 +572,15 @@ void SituationMap::paintSymbols(QPainter &p) {
             }
           }
       }
+  if (!shipLink.isEmpty())
+    drawAssociation(p);
   drawTools(p);
-  p.restore();
   auto placed = markers();
   for (const auto &m : std::as_const(placed))
     if (!m.label.isEmpty() &&
         std::abs(m.label.center().y() - m.pixel.y()) > 42.) {
       auto t = manager->find(m.id);
-      auto ink = color(*t, m.id == viewer.ownShip);
+      auto ink = displayColor(*t);
       ink.setAlpha(175);
       p.setPen(QPen(ink, 1.2));
       p.drawLine(m.pixel, m.label.center());
@@ -515,7 +588,7 @@ void SituationMap::paintSymbols(QPainter &p) {
   for (const auto &m : std::as_const(placed)) {
     const auto &t = *manager->find(m.id);
     bool own = t.id == viewer.ownShip;
-    auto ink = color(t, own);
+    auto ink = displayColor(t);
     if (m.anchor != m.pixel) {
       p.setPen(QPen(ink, 1.2));
       p.drawLine(m.anchor, m.pixel);
@@ -524,22 +597,24 @@ void SituationMap::paintSymbols(QPainter &p) {
     }
     p.save();
     p.translate(m.pixel);
-    if (t.distress()) {
-      double tphase = double(pulse.elapsed() % 1700) / 1700;
-      p.setBrush(QColor(243, 47, 63, 33));
-      p.setPen(QPen(QColor("#d5283d"), 1.5));
-      p.drawEllipse(QPointF(), 15, 15);
-      p.setBrush(Qt::NoBrush);
-      p.setPen(QPen(QColor(220, 36, 58, int(215 * (1 - tphase))), 2));
-      p.drawEllipse(QPointF(), 16 + tphase * 13, 16 + tphase * 13);
-    } else if (own || highlighted.contains(t.id)) {
-      p.setBrush(QColor(28, 111, 231, 32));
-      p.setPen(QPen(own ? QColor("#076cdc") : QColor("#963aaf"), 1.5));
-      p.drawEllipse(QPointF(), 14, 14);
+    p.scale(symbolScale(), symbolScale());
+    if (distressed(t) || own) {
+      p.setBrush(QColor(21, 35, 41, 206));
+      p.setPen(QPen(ink, 2.45));
+      p.drawEllipse(QPointF(), 15., 15.);
+      if (distressed(t) && alarmTimer.isActive()) {
+        double phase = double(pulse.elapsed() % 1700) / 1700;
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(255, 99, 81, int(215 * (1 - phase))), 2));
+        p.drawEllipse(QPointF(), 16 + phase * 13, 16 + phase * 13);
+      }
     }
-    icon(p, t, own, symbolAngle(t));
-    if (t.id == selected)
-      crosshair(p, QPointF());
+    if (t.id == selected || highlighted.contains(t.id)) {
+      p.setBrush(QColor(38, 37, 24, 60));
+      p.setPen(QPen(QColor(t.id == selected ? "#ffdb32" : "#d2a0ff"), 2));
+      p.drawEllipse(QPointF(), 21., 21.);
+    }
+    drawIcon(p, t, ink, symbolAngle(t));
     if (scenario.contains(t.id)) {
       p.setPen(QPen(Qt::white, 1));
       p.setBrush(QColor("#7037a1"));
@@ -547,17 +622,18 @@ void SituationMap::paintSymbols(QPainter &p) {
     }
     p.restore();
     if (!m.label.isEmpty()) {
-      bool strong = t.id == selected || own || t.distress();
-      p.setBrush(strong ? ink : QColor(255, 255, 255, 236));
-      p.setPen(Qt::NoPen);
-      p.drawRoundedRect(m.label, 4, 4);
-      p.setFont(uiFont(12, true));
-      p.setPen(strong ? Qt::white : ink);
+      QColor fill = distressed(t) ? QColor("#e73f32")
+                    : own         ? ink
+                                  : QColor("#eff5f3");
+      p.fillRect(m.label, fill);
+      p.setFont(uiFont(qRound(13 * symbolScale()), true));
+      p.setPen(distressed(t) ? QColor(Qt::white) : QColor("#151b1d"));
       p.drawText(m.label, Qt::AlignCenter, m.caption);
     }
   }
   drawGuides(p, placed);
-  if (!prompt.isEmpty() || !notice.isEmpty()) {
+  p.restore();
+  if (!promptChanged && (!prompt.isEmpty() || !notice.isEmpty())) {
     p.setFont(uiFont(13, true));
     auto text = p.fontMetrics().elidedText(notice.isEmpty() ? prompt : notice,
                                            Qt::ElideRight, width() - 42);
@@ -585,7 +661,9 @@ void SituationMap::drawHover(QPainter &p) const {
     else
       lines << speedText(t->state.knots) + "     " +
                    headingText(t->state.heading)
-            << t->status();
+            << (exerciseAlerts.contains(t->id)
+                    ? "演练 · " + exerciseAlerts.value(t->id)
+                    : t->status());
     if (t->resource() && !t->aircraft())
       lines << t->rescue.task;
   } else if (hoverPosition && hasIceLayer()) {
@@ -596,28 +674,35 @@ void SituationMap::drawHover(QPainter &p) const {
     if (zone == Zone::Outside)
       return;
     title = zoneName(zone);
-    lines << "密集度  " + concentration(zone)
-          << "USNIC   " + atlas->iceDate.toString(Qt::ISODate);
+    lines << "密集度  " + concentration(zone) << "USNIC   " + iceSummary();
   } else
     return;
   int w = 204, h = 42 + lines.size() * 21;
-  auto x = cursorPos.x() + 18, y = cursorPos.y() + 17;
-  if (x + w > width() - 6)
-    x = std::max(5., cursorPos.x() - w - 18);
-  if (y + h > height() - 6)
-    y = std::max(5., cursorPos.y() - h - 15);
+  const auto bounds = chartClip();
+  QRectF box(0, 0, w, h);
+  box.moveCenter(chartFrame().center());
+  for (QPointF offset : {QPointF(18, 17), QPointF(-w - 18, 17),
+                         QPointF(18, -h - 17), QPointF(-w - 18, -h - 17),
+                         QPointF(-w * .5, 22), QPointF(-w * .5, -h - 22),
+                         QPointF(22, -h * .5), QPointF(-w - 22, -h * .5)}) {
+    QRectF candidate(cursorPos + offset, box.size());
+    if (bounds.contains(candidate.adjusted(-4, -4, 4, 4))) {
+      box = candidate;
+      break;
+    }
+  }
   p.save();
-  p.translate(x, y);
+  p.translate(box.topLeft());
   p.setPen(Qt::NoPen);
   p.setBrush(QColor(15, 44, 66, 48));
   p.drawRoundedRect(1, 3, w, h, 8, 8);
-  p.setBrush(QColor("#142f46"));
+  p.setBrush(QColor("#141a1d"));
   p.drawRoundedRect(0, 0, w, h, 8, 8);
   p.setFont(uiFont(15, true));
   p.setPen(Qt::white);
   p.drawText(14, 23, p.fontMetrics().elidedText(title, Qt::ElideRight, w - 28));
   p.setFont(uiFont(13));
-  p.setPen(QColor("#d8edf9"));
+  p.setPen(QColor("#b5c8cb"));
   int line = 45;
   for (auto &s : lines) {
     p.drawText(14, line, p.fontMetrics().elidedText(s, Qt::ElideRight, w - 28));
@@ -627,6 +712,8 @@ void SituationMap::drawHover(QPainter &p) const {
 }
 void SituationMap::clearHover() {
   hoverDelay.stop();
+  if (!hovering)
+    return;
   hovering = false;
   pointed.clear();
   hoverPosition.reset();
@@ -652,26 +739,56 @@ void SituationMap::hover() {
 void SituationMap::dispatch(Gesture g, QPointF pos) {
   if (!pick || !manager)
     return;
-  auto id = hit(pos);
-  // Opening the inspector can resize the viewport between the two clicks.
-  if (g == Gesture::DoubleClick && !lastClicked.isEmpty())
-    id = lastClicked;
-  if (g == Gesture::Click)
-    lastClicked = id;
+  if (!containsChart(pos))
+    return;
+  auto id = editingTool && (tool == Tool::Ice || tool == Tool::Coordinates)
+                ? QString()
+                : hit(pos);
+  if (g == Gesture::DoubleClick && pending &&
+      (pending->pixel - pos).manhattanLength() <=
+          QApplication::startDragDistance())
+    id = pending->id;
   auto ll = coordinates(pos);
   if (auto t = manager->find(id))
     ll = t->state.ll;
-  pick({g, id, ll, pos});
+  clickDelay.stop();
+  pending.reset();
+  MapPick event{g, id, ll, pos};
+  if (g == Gesture::Click && !editingTool) {
+    pending = event;
+    clickDelay.start(QApplication::doubleClickInterval());
+    return;
+  }
+  // Finishing a two-point or single-point tool may switch back to Explore on
+  // the first release. The second half of that gesture still belongs to it.
+  if (g == Gesture::DoubleClick && toolClick.isValid() &&
+      toolClick.elapsed() <= QApplication::doubleClickInterval() &&
+      (toolPixel - pos).manhattanLength() <=
+          QApplication::startDragDistance() &&
+      !(editingTool && tool == Tool::Route)) {
+    toolClick.invalidate();
+    return;
+  }
+  bool toolPicked = g == Gesture::Click && editingTool;
+  pick(event);
+  if (toolPicked) {
+    toolPixel = pos;
+    toolClick.start();
+  }
 }
 void SituationMap::mousePressEvent(QMouseEvent *e) {
   clearHover();
   cursorPos = pressed = e->position();
+  if (!containsChart(pressed) && !onRing(pressed))
+    return;
   if (e->button() == Qt::RightButton) {
     dispatch(Gesture::Menu, pressed);
     e->accept();
     return;
   }
   if (e->button() == Qt::LeftButton) {
+    clickDelay.stop();
+    pending.reset();
     down = true;
     moved = false;
     ignoreRelease = false;
@@ -681,31 +798,37 @@ void SituationMap::mousePressEvent(QMouseEvent *e) {
 void SituationMap::mouseMoveEvent(QMouseEvent *e) {
   cursorPos = e->position();
   if (down && !moved) {
-    if (norm(cursorPos - pressed) < 4)
+    if ((cursorPos - pressed).manhattanLength() <
+        QApplication::startDragDistance())
       return;
     moved = true;
-    if (freePan)
+    if (freePan && !rotating())
       freePan();
   }
   BorelisMapWidget::mouseMoveEvent(e);
   if (down)
     return;
   auto id = hit(cursorPos);
-  setCursor(id.isEmpty() ? Qt::CrossCursor : Qt::PointingHandCursor);
+  setCursor(onRing(cursorPos)           ? Qt::OpenHandCursor
+            : !containsChart(cursorPos) ? Qt::ArrowCursor
+            : id.isEmpty()              ? Qt::CrossCursor
+                                        : Qt::PointingHandCursor);
   if (hovering && !id.isEmpty() && pointed == id) {
     redrawSymbols();
     return;
   }
   clearHover();
-  if (tool == Tool::Explore)
+  if (!editingTool && containsChart(cursorPos))
     hoverDelay.start();
 }
 void SituationMap::mouseReleaseEvent(QMouseEvent *e) {
   BorelisMapWidget::mouseReleaseEvent(e);
   if (e->button() != Qt::LeftButton)
     return;
-  bool click =
-      down && !moved && !ignoreRelease && norm(e->position() - pressed) < 4;
+  bool click = down && !moved && !ignoreRelease && containsChart(pressed) &&
+               containsChart(e->position()) &&
+               (e->position() - pressed).manhattanLength() <
+                   QApplication::startDragDistance();
   down = false;
   ignoreRelease = false;
   if (click)
@@ -716,11 +839,16 @@ void SituationMap::mouseDoubleClickEvent(QMouseEvent *e) {
     return;
   ignoreRelease = true;
   down = false;
+  cancelDrag();
   clearHover();
   dispatch(Gesture::DoubleClick, e->position());
 }
 void SituationMap::wheelEvent(QWheelEvent *e) {
+  if (!containsChart(e->position()))
+    return;
   clearHover();
+  clickDelay.stop();
+  pending.reset();
   BorelisMapWidget::wheelEvent(e);
   if (!following.isEmpty() && manager)
     if (auto t = manager->find(following))

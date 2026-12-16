@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Borelis 02 目标数据 v1",
+  "title": "Borelis 目标数据 v1",
   "description": "UTF-8，一条消息一个对象。增量合并后还要按对象类型、现有对象、唯一 ID、时钟和站点关联进行业务校验。",
   "type": "object",
   "additionalProperties": false,

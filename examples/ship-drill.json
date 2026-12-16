@@ -1,0 +1,20 @@
+{
+  "ownShipId": "V004",
+  "snapshotPatch": {
+    "version": 1,
+    "mode": "patch",
+    "utc": "2026-12-15T10:32:16Z",
+    "targets": [
+      {"id": "V004", "lon": -170.24, "lat": 67.35, "headingDeg": 158, "managed": true},
+      {"id": "V002", "lon": -169, "lat": 66, "distress": {"utc": "2026-12-15T10:25:00Z", "emergency": "冰困、动力故障", "risks": "供暖受限"}},
+      {"id": "V005", "lon": -167.45, "lat": 69.2}
+    ]
+  },
+  "shoreStation": "岸基协调中心",
+  "notice": "白令海峡冰情通报已更新。",
+  "risk": { "level": 3, "name": "较高风险", "summary": "海冰围困风险上升", "scores": [4, 2, 1, 3] },
+  "requests": [
+    {"id": "coastal-1", "source": "shore", "target": "V002", "cause": "冰困、动力故障", "assistance": "物资支援、人员救助"},
+    {"id": "direct-1", "source": "vessel", "target": "V005", "cause": "通信设备故障", "assistance": "协助联系岸基"}
+  ]
+}

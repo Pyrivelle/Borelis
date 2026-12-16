@@ -22,10 +22,22 @@ public:
   ~Situation() override;
   void install(QBoxLayout *body, QBoxLayout *bar, QBoxLayout *foot,
                QMenu *data);
+  void installMenus(QMenu *data, QMenu *tools);
+  void setSpeed(int value);
+  void setTargetsVisible(bool value);
+  void clearSelection();
+  void locateOwn();
+  std::function<void()> controlsChanged, closed, toggleFocus;
+  std::function<void()> shipChanged;
+  bool sampleMode() const { return saved.has_value(); }
+  void switchSample(std::optional<Dataset> data);
+  std::function<void(const QString &)> listRequested;
+  std::function<void(const QStringList &, bool)> rowsChanged;
   void layerChanged(MapData ice);
   void landChanged(MapData land);
   void projectionChanged();
   void select(QString id, bool locate = false);
+  void selectFromList(QString id);
   void locate(QString id);
   void process(MapPick);
   void openList(QString query = {});
@@ -70,6 +82,12 @@ public:
   QString current;
 
 private:
+  struct SavedScene {
+    Dataset data;
+    Viewer viewer;
+    QSet<QString> trails, participants;
+  };
+  std::optional<SavedScene> saved;
   void updateControls();
   void inspectTarget();
   void renderArea();
@@ -85,8 +103,6 @@ private:
   void coordinateDialog();
   void showError(QString msg);
   void resetMode();
-  void clearSelection();
-  void setSpeed(int value);
   bool requestImport(Packet);
   void tick();
   void toggleManaged(QString);
@@ -105,7 +121,7 @@ private:
   QString measuredFrom, measuredTo;
   bool editing = false;
   std::optional<QPointF> point;
-  QString previousQuery;
+  QHash<int, QAction *> rates;
   bool dirty = false;
 };
 } // namespace borelis

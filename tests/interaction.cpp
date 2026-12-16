@@ -101,6 +101,8 @@ void exercise(Situation &scene, const QString &folder, QTextStream &out) {
   sample("hover");
   p = marker("V002").pixel;
   click(p);
+  until([&] { return scene.page == Page::Detail; },
+        "native single click interval");
   require(scene.page == Page::Detail && panel->isVisible() &&
               m->selected == "V002",
           "single click");
@@ -111,6 +113,8 @@ void exercise(Situation &scene, const QString &folder, QTextStream &out) {
             "ice at ship");
   out << "V002 " << panel->get("zone") << " ice edge " << panel->get("edge")
       << " pack edge " << panel->get("pack") << Qt::endl;
+  p = marker("V002").pixel;
+  click(p);
   click(p, true);
   envReady();
   require(m->camera().zoom >= 5 && m->selected == "V002", "double click");
@@ -164,7 +168,7 @@ void exercise(Situation &scene, const QString &folder, QTextStream &out) {
   require(m->selected == "V002", "selection on polar map");
   scene.openList();
   sample("targets");
-  auto search = panel->findChild<QLineEdit *>("search");
+  auto search = host->findChild<QLineEdit *>("search");
   require(search, "search field");
   for (auto c : QString("R001")) {
     QKeyEvent press(QEvent::KeyPress, c.unicode(), Qt::NoModifier, QString(c));

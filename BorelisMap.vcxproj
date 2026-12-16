@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration><Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration><Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{244CF5EC-1B76-479B-8D96-9A4180D4A213}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Release'">false</UseDebugLibraries>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros">
+    <QtRoot Condition="'$(QtRoot)'==''">$(QTDIR)</QtRoot>
+    <QtRoot Condition="'$(QtRoot)'==''">$(ProjectDir).deps\Qt</QtRoot>
+    <GdalRoot Condition="'$(GdalRoot)'==''">$(GDAL_ROOT)</GdalRoot>
+    <GdalRoot Condition="'$(GdalRoot)'==''">D:\SDK\gdal</GdalRoot>
+  </PropertyGroup>
+  <PropertyGroup>
+    <QtSuffix Condition="'$(Configuration)'=='Debug'">d</QtSuffix>
+    <IntDir>$(ProjectDir)build\msvc\$(Configuration)\</IntDir>
+    <OutDir>$(ProjectDir)out\</OutDir>
+    <OutDir Condition="'$(Configuration)'=='Debug'">$(ProjectDir)build\debug\</OutDir>
+    <LocalDebuggerWorkingDirectory>$(ProjectDir)</LocalDebuggerWorkingDirectory>
+    <LinkIncremental Condition="'$(Configuration)'=='Release'">false</LinkIncremental>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <ConformanceMode>true</ConformanceMode>
+      <AdditionalOptions>/utf-8 /bigobj /Zc:__cplusplus /MP4 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(ProjectDir);environment;targets;map;ui;ship;third_party;$(GdalRoot)\include;$(QtRoot)\include;$(QtRoot)\include\QtCore;$(QtRoot)\include\QtGui;$(QtRoot)\include\QtWidgets;$(QtRoot)\include\QtOpenGL;$(QtRoot)\include\QtOpenGLWidgets;$(QtRoot)\include\QtConcurrent;$(QtRoot)\include\QtNetwork;$(QtRoot)\include\QtSql;$(QtRoot)\mkspecs\win32-msvc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>BORELIS_TESTS;WIN32;WIN64;_WINDOWS;_ENABLE_EXTENDED_ALIGNED_STORAGE;QT_CORE_LIB;QT_GUI_LIB;QT_WIDGETS_LIB;QT_OPENGL_LIB;QT_OPENGLWIDGETS_LIB;QT_CONCURRENT_LIB;QT_NETWORK_LIB;QT_SQL_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalLibraryDirectories>$(GdalRoot)\lib;$(QtRoot)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>gdal.lib;proj.lib;Qt6EntryPoint$(QtSuffix).lib;Qt6Core$(QtSuffix).lib;Qt6Gui$(QtSuffix).lib;Qt6Widgets$(QtSuffix).lib;Qt6OpenGLWidgets$(QtSuffix).lib;Qt6OpenGL$(QtSuffix).lib;Qt6Network$(QtSuffix).lib;Qt6Sql$(QtSuffix).lib;Qt6Concurrent$(QtSuffix).lib;d3d11.lib;dxgi.lib;dxguid.lib;d3d12.lib;mpr.lib;userenv.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;QT_NO_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <Optimization>MaxSpeed</Optimization>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+      <OptimizeReferences>true</OptimizeReferences>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <Optimization>Disabled</Optimization>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+    <Link><GenerateDebugInformation>true</GenerateDebugInformation></Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <CustomBuild Include="Borelis.qrc">
+      <Command>"$(QtRoot)\bin\rcc.exe" --name Borelis "%(FullPath)" -o "$(IntDir)qrc_Borelis.cpp"</Command>
+      <AdditionalInputs>examples\targets.json;examples\ship-drill.json;examples\update.json;targets\schema.sql;$(QtRoot)\bin\rcc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs>$(IntDir)qrc_Borelis.cpp</Outputs>
+    </CustomBuild>
+    <ClCompile Include="$(IntDir)qrc_Borelis.cpp" />
+    <ResourceCompile Include="Borelis.rc" />
+    <ClCompile Include="main.cpp" />
+    <ClInclude Include="version.h" />
+    <None Include="README.md" />
+    <ClCompile Include="tests\console.cpp"><ObjectFileName>$(IntDir)test_%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="tests\dial.cpp"><ObjectFileName>$(IntDir)test_%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="tests\interaction.cpp"><ObjectFileName>$(IntDir)test_%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="tests\ship.cpp"><ObjectFileName>$(IntDir)test_%(Filename).obj</ObjectFileName></ClCompile>
+    <None Include="examples\ship-drill.json" />
+    <None Include="examples\update.json" />
+    <None Include="examples\targets.json" />
+    <ClCompile Include="environment\geodesy.cpp" />
+    <ClInclude Include="environment\geodesy.h" />
+    <ClCompile Include="environment\regions.cpp" />
+    <ClInclude Include="environment\regions.h" />
+    <ClCompile Include="targets\json.cpp" />
+    <ClInclude Include="targets\json.h" />
+    <ClCompile Include="targets\model.cpp" />
+    <ClInclude Include="targets\model.h" />
+    <None Include="targets\schema.sql" />
+    <ClCompile Include="targets\store.cpp" />
+    <ClInclude Include="targets\store.h" />
+    <ClCompile Include="targets\xlsx.cpp" />
+    <ClInclude Include="targets\xlsx.h" />
+    <ClCompile Include="ui\actions.cpp" />
+    <ClCompile Include="ui\art.cpp" />
+    <ClInclude Include="ui\art.h" />
+    <ClCompile Include="ui\bezel.cpp" />
+    <ClCompile Include="ui\console.cpp" />
+    <ClInclude Include="ui\console.h" />
+    <ClCompile Include="ui\details.cpp" />
+    <ClCompile Include="ui\dial.cpp" />
+    <ClInclude Include="ui\dial.h" />
+    <ClCompile Include="ui\dialog.cpp" />
+    <ClInclude Include="ui\dialog.h" />
+    <ClCompile Include="ui\faces.cpp" />
+    <ClCompile Include="ui\gestures.cpp" />
+    <ClCompile Include="ui\icons.cpp" />
+    <ClCompile Include="ui\inspector.cpp" />
+    <ClInclude Include="ui\inspector.h" />
+    <ClCompile Include="ui\shipactions.cpp" />
+    <ClCompile Include="ui\shipcards.cpp" />
+    <ClCompile Include="ui\shipdeck.cpp" />
+    <ClInclude Include="ui\shipdeck.h" />
+    <ClCompile Include="ui\shiprecords.cpp" />
+    <ClInclude Include="ui\shipsheet.h" />
+    <ClCompile Include="ui\shipsheets.cpp" />
+    <ClCompile Include="ui\situation.cpp" />
+    <ClInclude Include="ui\situation.h" />
+    <ClCompile Include="ui\situationmap.cpp" />
+    <ClInclude Include="ui\situationmap.h" />
+    <ClCompile Include="ui\targetlist.cpp" />
+    <ClInclude Include="ui\targetlist.h" />
+    <ClCompile Include="ui\tools.cpp" />
+    <ClCompile Include="ui\transition.cpp" />
+    <ClInclude Include="ui\transition.h" />
+    <ClCompile Include="map\data.cpp" />
+    <ClInclude Include="map\data.h" />
+    <ClCompile Include="map\ice.cpp" />
+    <ClInclude Include="map\ice.h" />
+    <ClCompile Include="map\widget.cpp" />
+    <ClInclude Include="map\widget.h" />
+    <ClCompile Include="ship\alarm.cpp" />
+    <ClCompile Include="ship\exercise.cpp" />
+    <ClInclude Include="ship\exercise.h" />
+    <ClCompile Include="ship\radio.cpp" />
+    <ClInclude Include="ship\radio.h" />
+    <ClInclude Include="third_party\earcut.hpp" />
+    <None Include="third_party\LICENSE-earcut" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="CheckSDKs" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(QtRoot)\bin\rcc.exe')" Text="Set QTDIR to the Qt 6 MSVC x64 SDK. Current path: $(QtRoot)" />
+    <Error Condition="!Exists('$(GdalRoot)\include\gdal.h')" Text="Set GDAL_ROOT to the GDAL x64 SDK. Current path: $(GdalRoot)" />
+  </Target>
+  <Target Name="DeployRuntime" AfterTargets="Build">
+    <ItemGroup>
+      <Runtime Include="$(GdalRoot)\bin\*.dll" />
+      <QtModule Include="Core;Gui;Widgets;OpenGL;OpenGLWidgets;Concurrent;Network;Sql" />
+      <Runtime Include="@(QtModule->'$(QtRoot)\bin\Qt6%(Identity)$(QtSuffix).dll')" />
+      <Plugin Include="$(QtRoot)\plugins\platforms\qwindows$(QtSuffix).dll"><Folder>platforms</Folder></Plugin>
+      <Plugin Include="$(QtRoot)\plugins\sqldrivers\qsqlite$(QtSuffix).dll"><Folder>sqldrivers</Folder></Plugin>
+      <Plugin Include="$(QtRoot)\plugins\tls\qschannelbackend$(QtSuffix).dll"><Folder>tls</Folder></Plugin>
+      <GdalData Include="$(GdalRoot)\share\gdal\**\*" />
+      <ProjData Include="$(GdalRoot)\share\proj\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(Runtime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(Plugin)" DestinationFiles="@(Plugin->'$(OutDir)%(Folder)\%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(GdalData)" DestinationFolder="$(OutDir)share\gdal\%(GdalData.RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(ProjData)" DestinationFolder="$(OutDir)share\proj\%(ProjData.RecursiveDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

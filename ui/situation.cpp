@@ -1,4 +1,5 @@
 #include "situation.h"
+#include "dialog.h"
 #include "geodesy.h"
 #include "ice.h"
 #include "xlsx.h"
@@ -23,8 +24,10 @@ Situation::Situation(QWidget *parent, SituationMap *m, const QString &path)
       return;
     map->following.clear();
     updatePrompt();
-    if (page == Page::Detail)
+    if (page == Page::Detail) {
+      auto guard = panel->refreshInPlace();
       inspectTarget();
+    }
   };
   panel->closePanel = [this] { collapse(); };
   panel->openList = [this] { openList(); };
@@ -40,7 +43,7 @@ Situation::Situation(QWidget *parent, SituationMap *m, const QString &path)
 }
 Situation::~Situation() {
   motion.stop();
-  if (dirty)
+  if (dirty && !sampleMode())
     try {
       db.checkpoint(manager.snapshot());
     } catch (const QString &e) {
@@ -89,10 +92,13 @@ void Situation::install(QBoxLayout *body, QBoxLayout *bar, QBoxLayout *foot,
   auto toolsButton = button("工具  ▾");
   auto tools = new QMenu(host);
   toolsButton->setMenu(tools);
-  addTools(tools);
   clockLabel = new QLabel;
   clockLabel->setStyleSheet("color:#185881;font:12px 'Microsoft YaHei UI';");
   foot->insertWidget(1, clockLabel);
+  installMenus(data, tools);
+}
+void Situation::installMenus(QMenu *data, QMenu *tools) {
+  addTools(tools);
   data->addAction("载入目标数据 (.json / .xlsx)", this,
                   [this] { importFile(); });
   data->addAction("粘贴 JSON 更新", this, [this] { jsonDialog(); });
@@ -131,16 +137,20 @@ void Situation::addTools(QMenu *tools) {
                                    [this, rate] { setSpeed(rate); });
     action->setCheckable(true);
     group->addAction(action);
+    rates.insert(rate, action);
     action->setChecked(rate == multiplier);
   }
   tools->addAction("推演名单", this, [this] { openList("@"); });
   tools->addAction("清空推演名单", this, [this] {
+    auto previous = map->scenario.values();
     map->scenario.clear();
+    if (rowsChanged)
+      rowsChanged(previous, false);
     updateControls();
     map->redrawSymbols();
     if (page == Page::Detail)
       inspectTarget();
-    else if (page == Page::List)
+    else if (page == Page::List && !listRequested)
       openList();
   });
   tools->addAction("停止跟踪并隐藏航迹", this, [this] {
@@ -155,6 +165,8 @@ void Situation::addTools(QMenu *tools) {
   symbols->setChecked(true);
   connect(symbols, &QAction::toggled, this, [this](bool on) {
     map->showTargets = on;
+    if (controlsChanged)
+      controlsChanged();
     map->clearHover();
     map->changed();
     if (!on && !map->following.isEmpty()) {
@@ -165,11 +177,32 @@ void Situation::addTools(QMenu *tools) {
     }
   });
 }
-void Situation::checkpoint() {
-  if (dirty) {
-    db.checkpoint(manager.snapshot());
-    dirty = false;
+void Situation::setTargetsVisible(bool value) {
+  if (symbols)
+    symbols->setChecked(value);
+  else {
+    map->showTargets = value;
+    map->changed();
   }
+}
+void Situation::locateOwn() {
+  auto id = map->viewer.ownShip;
+  if (!manager.find(id)) {
+    map->notify("当前没有设置本船");
+    return;
+  }
+  collapse();
+  setTargetsVisible(true);
+  map->selected = current = id;
+  map->following.clear();
+  locate(id);
+  updatePrompt();
+}
+void Situation::checkpoint() {
+  if (dirty && !sampleMode()) {
+    db.checkpoint(manager.snapshot());
+  }
+  dirty = false;
   dbTime.restart();
 }
 void Situation::saveStatus() {
@@ -183,12 +216,14 @@ void Situation::saveStatus() {
   }
 }
 void Situation::showError(QString msg) {
-  QMessageBox::warning(host, "Borelis 02", msg);
+  QMessageBox::warning(host, "Borelis v" + QCoreApplication::applicationVersion(), msg);
 }
 void Situation::setSpeed(int value) {
   if (running())
     tick();
   multiplier = value;
+  if (auto a = rates.value(value))
+    a->setChecked(true);
   updateControls();
 }
 void Situation::setRunning(bool on) {
@@ -211,6 +246,7 @@ void Situation::setRunning(bool on) {
     motion.start();
   } else {
     motion.stop();
+    step(std::min<qint64>(wallTime.restart(), 1000) * multiplier);
     saveStatus();
   }
   updateControls();
@@ -237,6 +273,8 @@ void Situation::compactToolbar(bool value) {
   updateControls();
 }
 void Situation::updateControls() {
+  if (controlsChanged)
+    controlsChanged();
   if (!listButton)
     return;
   listButton->setText(compact ? QString("目标")
@@ -262,7 +300,8 @@ void Situation::updateControls() {
                          scope);
 }
 void Situation::layerChanged(MapData a) {
-  if (a) {
+  auto guard = panel->refreshInPlace();
+  if (a && !sampleMode()) {
     auto path =
         QDir(iceFolder()).filePath(a->iceDate.toString(Qt::ISODate) + ".zip");
     if (QFile::exists(path)) {
@@ -289,20 +328,16 @@ void Situation::layerChanged(MapData a) {
   map->clearHover();
 }
 void Situation::landChanged(MapData) {
+  auto guard = panel->refreshInPlace();
   if (page == Page::Detail)
     refreshDetails();
   if (page == Page::Point && point)
     inspectPoint(*point);
 }
 void Situation::projectionChanged() {
-  map->clearHover();
+  map->cancelGesture();
   if (auto t = manager.find(map->following); t && map->inDomain(t->state.ll))
     map->focus(t->state.ll, map->camera().zoom);
-  else if (auto t = manager.find(map->selected);
-           t && map->inDomain(t->state.ll)) {
-    if (!map->rect().contains(map->screenPoint(t->state.ll).toPoint()))
-      map->focus(t->state.ll, map->camera().zoom);
-  }
   updatePrompt();
   if (page == Page::Detail)
     refreshDetails(false);
@@ -310,6 +345,12 @@ void Situation::projectionChanged() {
 void Situation::updatePrompt() {
   if (editing) {
     switch (map->tool) {
+    case Tool::Ice:
+      map->prompt = "单击海图查询冰情   Esc 取消";
+      break;
+    case Tool::Coordinates:
+      map->prompt = "单击海图拾取坐标   Esc 取消";
+      break;
     case Tool::Measure:
       map->prompt = map->points.isEmpty() ? "单击起点   Esc 取消"
                                           : "单击目标或地图设置终点   Esc 取消";
@@ -333,9 +374,13 @@ void Situation::updatePrompt() {
   else
     map->prompt.clear();
   map->redrawSymbols();
+  if (map->promptChanged)
+    map->promptChanged();
 }
 void Situation::resetMode() {
-  listButton->setChecked(false);
+  map->cancelGesture();
+  if (listButton)
+    listButton->setChecked(false);
   ++environmentSerial;
   map->editingTool = editing = false;
   point.reset();
@@ -361,6 +406,8 @@ void Situation::collapse() {
   resetMode();
   page = Page::None;
   panel->hide();
+  if (closed)
+    closed();
   map->setFocus();
 }
 void Situation::changePosition(QPointF ll, double zoom) {
@@ -372,7 +419,9 @@ void Situation::locate(QString id) {
   auto t = manager.find(id);
   if (!t)
     return;
-  if (!map->inDomain(t->state.ll) && switchProjection)
+  // Opening details can be animating back to the ordinary polar cap.
+  // A target picked in its expanded margin remains reachable in world view.
+  if (!map->isWorld() && t->state.ll.y() < rim && switchProjection)
     switchProjection(true);
   map->focus(t->state.ll, map->isWorld() ? 32. : 7.);
 }
@@ -392,11 +441,19 @@ void Situation::select(QString id, bool zoom) {
   if (zoom)
     locate(current);
   else if (map->inDomain(t->state.ll) &&
-           !map->rect()
-                .adjusted(15, 15, -15, -15)
-                .contains(map->screenPoint(t->state.ll).toPoint()))
+           !map->containsChart(map->screenPoint(t->state.ll)))
     map->focus(t->state.ll, map->camera().zoom);
   updatePrompt();
+}
+void Situation::selectFromList(QString id) {
+  auto t = manager.find(id);
+  if (!t)
+    return;
+  select(t->id);
+  // List browsing keeps regional context. Double click and the explicit
+  // locate action retain the original close-up scales.
+  changePosition(t->state.ll,
+                 map->isWorld() || !map->inDomain(t->state.ll) ? 3.4 : 2.6);
 }
 void Situation::process(MapPick e) {
   if (editing) {
@@ -417,8 +474,23 @@ void Situation::process(MapPick e) {
     } else if (e.gesture == Gesture::DoubleClick) {
       if (map->tool == Tool::Route)
         finishTool();
-    } else if (e.ll)
-      pointAdded(*e.ll, e.id);
+    } else if (e.ll) {
+      if (map->tool == Tool::Ice || map->tool == Tool::Coordinates) {
+        bool coord = map->tool == Tool::Coordinates;
+        auto pos = *e.ll;
+        if (coord) {
+          collapse();
+          map->probe = pos;
+          map->tool = Tool::Coordinates;
+          map->prompt = positionText(pos, 6);
+          if (map->promptChanged)
+            map->promptChanged();
+          map->redrawSymbols();
+        } else
+          inspectPoint(pos);
+      } else
+        pointAdded(*e.ll, e.id);
+    }
     return;
   }
   if (e.gesture == Gesture::Menu) {
@@ -434,7 +506,10 @@ void Situation::process(MapPick e) {
     return;
   }
   if (e.gesture == Gesture::DoubleClick) {
-    changePosition(*e.ll, map->camera().zoom * 2);
+    if (toggleFocus)
+      toggleFocus();
+    else
+      changePosition(*e.ll, map->camera().zoom * 2);
     return;
   }
   if (map->hasIceLayer() && map->iceData()->regions &&
@@ -445,30 +520,65 @@ void Situation::process(MapPick e) {
   }
   clearSelection();
 }
+void Situation::switchSample(std::optional<Dataset> data) {
+  if (data.has_value() == sampleMode())
+    return;
+  setRunning(false);
+  checkpoint();
+  clearSelection();
+  if (data) {
+    saved.emplace(SavedScene{manager.snapshot(), map->viewer, map->trails,
+                             map->scenario});
+    manager.replace(std::move(*data));
+    map->viewer.ownShip = manager.snapshot().initialOwn;
+    map->trails.clear();
+    map->scenario.clear();
+  } else {
+    manager.replace(std::move(saved->data));
+    map->viewer = std::move(saved->viewer);
+    map->trails = std::move(saved->trails);
+    map->scenario = std::move(saved->participants);
+    saved.reset();
+  }
+  if (shipChanged)
+    shipChanged();
+  if (rowsChanged)
+    rowsChanged({}, true);
+  updateControls();
+  map->changed();
+}
 void Situation::commit(Packet packet) {
   if (!packet.snapshot && packet.changed.isEmpty())
     return;
   setRunning(false);
   checkpoint();
-  db.commit(packet);
+  if (!sampleMode())
+    db.commit(packet);
   manager.replace(std::move(packet.data));
   if (packet.snapshot) {
     map->viewer.ownShip = manager.snapshot().initialOwn;
     map->trails.clear();
     map->scenario.clear();
+    if (rowsChanged)
+      rowsChanged({}, true);
     clearSelection();
   } else {
+    if (rowsChanged)
+      rowsChanged(packet.changed, false);
     if (page == Page::Detail &&
         (packet.changed.contains(current) ||
          packet.stateOnly.size() != packet.changed.size())) {
+      auto guard = panel->refreshInPlace();
       int y = panel->scrollPosition();
       inspectTarget();
       panel->restoreScroll(y);
-    } else if (page == Page::List)
-      openList(previousQuery);
+    } else if (page == Page::List && !listRequested)
+      openList();
     if (auto t = manager.find(map->following))
       changePosition(t->state.ll, map->camera().zoom);
   }
+  if (shipChanged)
+    shipChanged();
   updateControls();
   map->changed();
 }
@@ -484,9 +594,13 @@ bool Situation::requestImport(Packet packet) {
     return true;
   }
   if (packet.snapshot) {
-    auto msg = QString("将载入 %1 个目标，替换当前目标和历史航迹。程序会先备份 "
-                       "SQLite 数据库，冰图保持不变。是否继续？")
-                   .arg(packet.data.objects.size());
+    auto msg =
+        sampleMode()
+            ? QString("将替换临时样例的目标和航迹。退出样例后恢复原数据。是否继"
+                      "续？")
+            : QString("将载入 %1 个目标，替换当前目标和历史航迹。程序会先备份 "
+                      "SQLite 数据库，冰图保持不变。是否继续？")
+                  .arg(packet.data.objects.size());
     if (QMessageBox::question(host, "载入全量快照", msg,
                               QMessageBox::Yes | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Yes)
@@ -497,7 +611,8 @@ bool Situation::requestImport(Packet packet) {
   commit(std::move(packet));
   if (full) {
     openList();
-    map->notify("已备份数据库并载入全量快照");
+    map->notify(sampleMode() ? "已载入临时快照，退出样例后恢复原数据"
+                             : "已备份数据库并载入全量快照");
   } else {
     if (page == Page::None && map->selected.isEmpty())
       select(ids.first(), true);
@@ -541,18 +656,19 @@ void Situation::exportFile() {
 }
 void Situation::jsonDialog() {
   setRunning(false);
-  QDialog dialog(host);
+  ConsoleDialog dialog(host);
   dialog.setWindowTitle("接收 JSON 数据");
   dialog.resize(625, 490);
   auto layout = new QVBoxLayout(&dialog);
   layout->setContentsMargins(18, 18, 18, 18);
   layout->setSpacing(12);
   auto row = new QHBoxLayout;
-  auto title = new QLabel("目标数据  /  JSON");
-  title->setStyleSheet("font-size:18px;font-weight:600;color:#12334b");
+  auto title = new QLabel(sampleMode() ? "演练样例  /  仅本轮有效"
+                                       : "目标数据  /  JSON");
+  title->setStyleSheet("font-size:18px;font-weight:600;color:#ffdb32");
   row->addWidget(title);
   row->addStretch();
-  auto example = new QPushButton("填入增量示例");
+  auto example = dialog.button("填入增量示例", false);
   row->addWidget(example);
   layout->addLayout(row);
   auto help = new QLabel(
@@ -562,9 +678,7 @@ void Situation::jsonDialog() {
   auto edit = new QPlainTextEdit;
   edit->setObjectName("packet");
   edit->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-  edit->setStyleSheet("QPlainTextEdit{background:#f4f8fb;border:1px solid "
-                      "#c3d6e2;border-radius:6px;color:#103951;font:14px "
-                      "Consolas;padding:9px;}");
+  edit->setStyleSheet("QPlainTextEdit{font:14px Consolas;padding:9px;}");
   edit->setPlaceholderText("粘贴一条 JSON 报文，或点击右上角填入示例。");
   edit->setTabChangesFocus(true);
   layout->addWidget(edit, 1);
@@ -575,15 +689,11 @@ void Situation::jsonDialog() {
   layout->addWidget(issue);
   auto choices = new QHBoxLayout;
   choices->addStretch();
-  auto cancel = new QPushButton("取消");
+  auto cancel = dialog.button("取消", false);
   choices->addWidget(cancel);
-  auto ok = new QPushButton("应用更新");
+  auto ok = dialog.button("应用更新");
   ok->setObjectName("apply");
   ok->setAutoDefault(false);
-  ok->setStyleSheet("QPushButton{color:white;background:#186ba6;border-color:#"
-                    "186ba6} QPushButton:hover{background:#105d96} "
-                    "QPushButton:disabled{background:#d8e3eb;border-color:#"
-                    "d8e3eb;color:#5b7386}");
   choices->addWidget(ok);
   layout->addLayout(choices);
   auto id = map->selected;
@@ -616,7 +726,7 @@ void Situation::jsonDialog() {
     edit->setFocus();
   });
   auto error = [&](QString msg) {
-    issue->setStyleSheet("color:#b52c38");
+    issue->setStyleSheet("color:#ff8273");
     issue->setText(msg.left(400));
     ok->setEnabled(false);
   };
@@ -637,10 +747,12 @@ void Situation::jsonDialog() {
     try {
       auto packet =
           decodePacket(edit->toPlainText().toUtf8(), manager.snapshot());
-      issue->setStyleSheet("color:#086658");
+      issue->setStyleSheet("color:#6be3ce");
       if (packet.snapshot)
         issue->setText(
-            QString("全量快照   %1 个目标   应用前将确认并备份当前数据库")
+            QString(sampleMode()
+                        ? "全量快照   %1 个目标   仅替换临时样例"
+                        : "全量快照   %1 个目标   应用前将确认并备份当前数据库")
                 .arg(packet.data.objects.size()));
       else if (packet.changed.isEmpty())
         issue->setText("该版本已接收，没有新的变化。");

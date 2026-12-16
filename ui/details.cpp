@@ -1,5 +1,6 @@
 #include "geodesy.h"
 #include "situation.h"
+#include "targetlist.h"
 #include <QtConcurrent>
 namespace borelis {
 namespace {
@@ -8,105 +9,25 @@ QString when(qint64 ms) {
   return QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC)
       .toString("MM-dd HH:mm:ss");
 }
-QIcon badge(const Target &t, bool own) {
-  QPixmap image(64, 64);
-  image.setDevicePixelRatio(2);
-  image.fill(Qt::transparent);
-  QPainter painter(&image);
-  painter.translate(16, 16);
-  painter.setRenderHint(QPainter::Antialiasing);
-  painter.setPen(Qt::NoPen);
-  auto tint = SituationMap::color(t, own);
-  tint.setAlpha(24);
-  painter.setBrush(tint);
-  painter.drawEllipse(QPointF(), 16., 16.);
-  SituationMap::icon(painter, t, own, 0);
-  painter.end();
-  return QIcon(image);
-}
 } // namespace
 void Situation::openList(QString query) {
   resetMode();
   page = Page::List;
-  listButton->setChecked(true);
-  bool roster = query == "@";
-  panel->start(roster ? "推演名单" : "海上目标",
-               roster ? "仅名单中的动态目标参与下一次模拟"
-                      : "按名称、目标 ID、MMSI 或资源 ID 查找");
-  panel->showBack(roster);
-  auto search = new QLineEdit;
-  search->setObjectName("search");
-  search->setPlaceholderText("搜索目标，如 R001");
-  search->setClearButtonEnabled(true);
-  if (!roster)
-    search->setText(query);
-  panel->add(search);
-  auto count = panel->note("");
-  auto list = new QListWidget;
-  list->setObjectName("results");
-  list->setIconSize(QSize(32, 32));
-  list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-  list->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-  panel->add(list, 1);
-  auto fill = [=](QString q) {
-    previousQuery = roster ? "@" : q;
-    list->clear();
-    auto ids = manager.search(q);
-    std::stable_sort(ids.begin(), ids.end(), [this](auto &a, auto &b) {
-      auto order = [&](auto id) {
-        auto t = manager.find(id);
-        return t->distress()               ? 0
-               : id == map->viewer.ownShip ? 1
-               : t->resource()             ? 2
-               : t->fixed()                ? 4
-                                           : 3;
-      };
-      return order(a) < order(b);
-    });
-    for (auto id : ids) {
-      const auto &t = *manager.find(id);
-      if (roster && !map->scenario.contains(id))
-        continue;
-      auto role = map->viewer.roles(t);
-      QString info = t.id;
-      if (t.resource() && t.id != t.rescue.resourceId)
-        info += " / " + t.rescue.resourceId;
-      info += "   " + (t.distress()   ? t.status()
-                       : t.aircraft() ? t.typeName()
-                                      : role.join(" / "));
-      info = list->fontMetrics().elidedText(info, Qt::ElideRight, 238);
-      auto item = new QListWidgetItem(
-          badge(t, map->viewer.ownShip == id),
-          list->fontMetrics().elidedText(t.name, Qt::ElideRight, 238) + "\n" +
-              info,
-          list);
-      item->setData(Qt::UserRole, id);
-      item->setToolTip(t.typeName() + "  " + positionText(t.state.ll));
-      if (t.distress())
-        item->setForeground(QColor("#c2233d"));
-    }
-    count->setText(
-        QString("%1 个目标   单击定位并查看属性").arg(list->count()));
-    if (!list->count())
-      count->setText(roster ? "当前没有指定参与者，模拟将使用全部动态目标。"
-                            : "没有匹配的目标");
-  };
-  connect(search, &QLineEdit::textChanged, list, fill);
-  auto go = [this](QListWidgetItem *item) {
-    if (item)
-      select(item->data(Qt::UserRole).toString(), true);
-  };
-  connect(list, &QListWidget::itemClicked, this, go);
-  connect(search, &QLineEdit::returnPressed, list, [=] {
-    auto exact = manager.find(search->text());
-    if (exact && (!roster || map->scenario.contains(exact->id)))
-      select(exact->id, true);
-    else
-      go(list->item(0));
-  });
-  fill(search->text());
-  search->setFocus();
+  if (listRequested) {
+    listRequested(query);
+    return;
+  }
+  // Embedded clients using the existing install() API share the new model.
+  if (listButton)
+    listButton->setChecked(true);
+  panel->start("目标列表", "");
+  auto targets = new TargetList(panel, map);
+  targets->choose = [this](QString id) { select(id, true); };
+  targets->filter(query == "@" ? Command::Participants : Command::All,
+                  query == "@" ? QString() : query);
+  panel->add(targets, 1);
+  targets->setMinimumHeight(300);
+  targets->focusSearch();
 }
 void Situation::inspectTarget() {
   auto *t = manager.find(current);
@@ -117,33 +38,35 @@ void Situation::inspectTarget() {
   page = Page::Detail;
   auto id = current;
   const auto &s = t->state;
-  panel->start(t->name, map->viewer.roles(*t).join("  /  "),
-               map->color(*t, map->viewer.ownShip == id));
-  if (t->fixed())
-    panel->actions(
-        "定位站点", [this, id] { locate(id); }, "附近力量",
-        [this, id] { nearby(id); });
-  else
-    panel->actions(
-        "定位目标", [this, id] { locate(id); },
-        map->following == id ? "停止跟踪" : "跟踪目标",
-        [this, id] { follow(id); });
+  panel->start(t->name, "", map->displayColor(*t));
+  panel->pinLocation(t->id, [this, id] { locate(id); });
+  panel->row("位置", positionText(s.ll, 2), "ll");
+  panel->row("类别", t->typeName());
+  if (map->exerciseAlerts.contains(id)) {
+    panel->row("演练险情", map->exerciseAlerts.value(id), "exercise");
+    panel->tint("exercise", QColor("#ff6351"));
+  }
+  if (!t->fixed()) {
+    panel->row("状态", t->aircraft() ? t->rescue.task : s.navigation, "nav");
+    panel->row("通信", s.link.isEmpty() ? t->communications : s.link);
+    panel->row("航行", speedText(s.knots) + "   " + headingText(s.heading),
+               "motion");
+  }
   if (t->distress()) {
-    panel->section("遇险信息");
-    panel->row("遇险时间 UTC",
-               s.distressUtc.toUTC().toString("yyyy-MM-dd HH:mm"));
-    panel->row("险情", s.emergency);
-    panel->row("风险因素", s.risks);
+    panel->row("险情", s.emergency, "emergency");
+    panel->row("风险", s.risks, "risks");
+    panel->tint("emergency", QColor("#ff6351"));
+    panel->tint("risks", QColor("#ff6351"));
+    panel->row("遇险 UTC", s.distressUtc.toUTC().toString("yyyy-MM-dd HH:mm"));
   }
   panel->section(t->fixed()      ? "站点资料"
                  : t->aircraft() ? "航空器状态"
                                  : "船舶与航行状态");
   panel->row("目标 ID", t->id);
-  if (!t->fixed())
-    panel->row("类型", t->typeName());
+  panel->row("身份", map->viewer.roles(*t).join("  /  "));
   if (t->kind == Kind::Ship)
     panel->row("MMSI", t->mmsi);
-  panel->row("经纬度", positionText(s.ll, 3), "ll");
+  panel->row("精确位置", positionText(s.ll, 5), "position");
   if (t->fixed()) {
     panel->row("管辖区域", t->jurisdiction);
     panel->row("联系方式", t->contact);
@@ -159,13 +82,9 @@ void Situation::inspectTarget() {
     if (!found)
       panel->note("该站点未登记资源");
   } else {
-    panel->row("速度 / 航向",
-               speedText(s.knots) + "   " + headingText(s.heading), "motion");
-    panel->row(t->aircraft() ? "任务状态" : "航行状态",
-               t->aircraft() ? t->rescue.task : s.navigation, "nav");
     panel->row("更新 UTC", when(t->updatedMs), "utc");
-    if (t->kind == Kind::Ship)
-      panel->row("通信状态", s.link);
+    panel->action(map->following == id ? "停止跟踪" : "跟踪目标",
+                  [this, id] { follow(id); });
   }
   if (t->resource()) {
     auto &c = t->rescue;
@@ -199,8 +118,16 @@ void Situation::refreshDetails(bool environment) {
   auto t = manager.find(current);
   if (!t)
     return;
+  if (panel->get("exercise") != map->exerciseAlerts.value(current)) {
+    auto guard = panel->refreshInPlace();
+    int y = panel->scrollPosition();
+    inspectTarget();
+    panel->restoreScroll(y);
+    return;
+  }
   auto &s = t->state;
-  panel->value("ll", positionText(s.ll, 3));
+  panel->value("ll", positionText(s.ll, 2));
+  panel->value("position", positionText(s.ll, 5));
   panel->value("motion", speedText(s.knots) + "   " + headingText(s.heading));
   panel->value("utc", when(t->updatedMs));
   panel->value("nav", t->aircraft() ? t->rescue.task : s.navigation);
@@ -244,7 +171,7 @@ void Situation::environmentRows(QPointF ll) {
   panel->row("海冰密集度", "—", "density");
   panel->row("距最近冰缘", "—", "edge");
   panel->row("距密集冰边界", "—", "pack");
-  panel->row("冰图日期", a ? a->iceDate.toString(Qt::ISODate) : "尚无冰图");
+  panel->row("冰图日期", map->iceSummary());
   panel->row("来源", a ? "USNIC  /  Arctic MIZ" : "—");
   panel->row("冰区要素", "—", "feature");
   guideButton =
@@ -272,9 +199,16 @@ void Situation::toggleGuides() {
     for (const auto &edge : {g.ice, g.pack})
       if (edge.valid()) {
         auto offset = (map->screenPoint(edge.ll) - origin) / map->camera().zoom;
-        zoom = std::min(
-            {zoom, map->width() * .31 / std::max(.1, std::abs(offset.x())),
-             map->height() * .31 / std::max(.1, std::abs(offset.y()))});
+        auto frame = map->chartFrame();
+        zoom = map->isWorld()
+                   ? std::min({zoom,
+                               frame.width() * .31 /
+                                   std::max(.1, std::abs(offset.x())),
+                               frame.height() * .31 /
+                                   std::max(.1, std::abs(offset.y()))})
+                   : std::min(zoom, frame.width() * .31 /
+                                        std::max(.1, std::hypot(offset.x(),
+                                                                offset.y())));
       }
     if (zoom < 1)
       map->reset();
@@ -309,7 +243,9 @@ void Situation::updateEnvironment(QPointF ll) {
         if (serial != environmentSerial)
           return;
         panel->value("zone", zoneName(e.hit.zone));
-        panel->value("density", concentration(e.hit.zone));
+        panel->value("density", e.hit.zone == Zone::Outside
+                                    ? "未知 · 无对应分级"
+                                    : concentration(e.hit.zone));
         panel->value("edge", e.iceEdge.valid() ? kmText(e.iceEdge.km) : "—");
         panel->value("pack", e.packEdge.valid() ? kmText(e.packEdge.km) : "—");
         panel->value(

@@ -1,7 +1,8 @@
-# External SDKs, map data and local prototype archive
+# External SDKs, map data, local prototypes and design references
 /.deps/
 /10m_physical/
 /HTML/
+/docs/references/
 *.shp
 *.shx
 *.dbf

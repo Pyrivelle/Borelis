@@ -31,7 +31,7 @@ Transform conversion(OGRSpatialReference from, OGRSpatialReference to) {
 Projection::Projection()
     : forward(conversion(epsg(4326), epsg(3413))),
       reverse(conversion(epsg(3413), epsg(4326))),
-      radius(-polar({-45, rim}).y()) {}
+      radius(-polar({-45, rim}).y()), coverage(-polar({-45, polarSouth}).y()) {}
 QPointF Projection::polar(QPointF p) const { return convert(forward, p); }
 QPointF Projection::geographic(QPointF p) const { return convert(reverse, p); }
 
@@ -122,8 +122,8 @@ struct Builder {
     }
     regions->add(std::move(surface));
   }
-  OGRPolygon north = box(-180, rim - .25, 180);
-  void stroke(OGRLineString &r) {
+  OGRPolygon north = box(-180, polarSouth - .25, 180);
+  void stroke(OGRLineString &r, Layer lineLayer = Coast) {
     for (int i = 1; i < r.getNumPoints(); ++i) {
       double x = r.getX(i - 1) - meridian, y = r.getY(i - 1),
              u = r.getX(i) - meridian, v = r.getY(i);
@@ -142,17 +142,17 @@ struct Builder {
         };
         auto b = clipped(x, y), e = clipped(u, v);
         if (b != e)
-          a.views[1][Coast].line(b, e);
+          a.views[1][lineLayer].line(b, e);
       }
-      if (std::max(y, v) < rim - .25)
+      if (std::max(y, v) < polarSouth - .25)
         continue;
-      if (y < rim - .25) {
-        x += (u - x) * (rim - .25 - y) / (v - y);
-        y = rim - .25;
+      if (y < polarSouth - .25) {
+        x += (u - x) * (polarSouth - .25 - y) / (v - y);
+        y = polarSouth - .25;
       }
-      if (v < rim - .25) {
-        u += (x - u) * (rim - .25 - v) / (y - v);
-        v = rim - .25;
+      if (v < polarSouth - .25) {
+        u += (x - u) * (polarSouth - .25 - v) / (y - v);
+        v = polarSouth - .25;
       }
       int n = std::max(1, int(ceil(std::hypot(x - u, y - v) / .1)));
       auto at = [&](double t) {
@@ -162,7 +162,7 @@ struct Builder {
       auto b = at(0);
       for (int j = 1; j <= n; ++j) {
         auto e = at(double(j) / n);
-        a.views[0][Coast].line(b, e);
+        a.views[0][lineLayer].line(b, e);
         b = e;
       }
     }
@@ -192,9 +192,9 @@ struct Builder {
     fill(p, a.views[1][target]);
     OGREnvelope env;
     p.getEnvelope(&env);
-    if (env.MaxY < rim - .25)
+    if (env.MaxY < polarSouth - .25)
       return;
-    Geo g(env.MinY < rim - .25 ? p.Intersection(&north) : p.clone());
+    Geo g(env.MinY < polarSouth - .25 ? p.Intersection(&north) : p.clone());
     require(bool(g), "北极裁剪失败");
     g->segmentize(.1);
     if (meridian != 0)
@@ -221,9 +221,13 @@ struct Builder {
     }
     valid(p, [&](OGRPolygon &poly) {
       retain(poly);
-      if (outline)
+      // Take ice contours before tiling or clipping. Artificial tile edges
+      // and the latitude cutoff must never become visible boundaries.
+      if (outline || target != Land)
         for (auto r : poly)
-          stroke(*r);
+          stroke(*r, target == Land   ? Coast
+                     : target == Pack ? PackEdge
+                                      : MarginalEdge);
       OGREnvelope env;
       poly.getEnvelope(&env);
       // Split the polar cap before projection so its two meridian edges
@@ -417,6 +421,46 @@ MapData loadMap(QString path, QString crs) {
 }
 void geometryTests() {
   Projection proj;
+  const QRectF frame(425, 75, 750, 750);
+  const QPointF half(proj.radius, proj.radius);
+  for (double deg : {0., 29., 180., 342., 359.99}) {
+    Camera cam;
+    cam.rotate(deg);
+    for (double lon : {-180., -179.999, 23., 179.999, 180.}) {
+      auto p = proj.polar({lon, 71.});
+      auto pixel = cam.screen(p, frame, half);
+      auto ll = proj.geographic(cam.map(pixel, frame, half));
+      require(std::abs(std::remainder(lon - ll.x(), 360.)) < 1.e-6 &&
+                  std::abs(ll.y() - 71.) < 1.e-6,
+              "rotated inverse / antimeridian");
+      auto zoomed = cam;
+      zoomed.magnify(9, p, half, false);
+      require(QLineF(pixel, zoomed.screen(p, frame, half)).length() < 1.e-7,
+              "rotated zoom anchor");
+      auto drag = QPointF(64, -52);
+      zoomed.center += zoomed.transform(-drag) / zoomed.scale(frame, half);
+      require(QLineF(pixel + drag, zoomed.screen(p, frame, half)).length() <
+                  1.e-7,
+              "rotated drag");
+    }
+    cam.magnify(1000., {}, half, false);
+    require(cam.zoom == 512., "zoom ceiling");
+    cam.center = half * 2.;
+    cam.limit(half, false);
+    require(std::hypot(cam.center.x(), cam.center.y()) +
+                    proj.radius / cam.zoom <=
+                proj.radius + .00001,
+            "polar extent");
+    cam.rotate(-deg - 1.);
+    require(std::abs(cam.rotation - 359.) < 1.e-8, "turn across zero");
+  }
+  require(std::abs(Camera::turnDelta({-1, .01}, {-1, -.01}) - 1.1458774) <
+              1.e-6,
+          "turn across +/-180");
+  Camera global{{180, -90}, 4., 37.};
+  global.limit({180, 90}, true);
+  require(global.rotation == 0. && global.center == QPointF(135, -67.5),
+          "world bounds");
   double cases[][4] = {{0, 90, 0, 0},
                        {-45, 60, 0, -3323160.2706},
                        {45, 60, 3323160.2706, 0},
@@ -466,14 +510,17 @@ void geometryTests() {
     require(abs(lines[i][0] - lines[i + 1][0]) <= 4 &&
                 !(abs(lines[i][0]) == 180 && lines[i][0] == lines[i + 1][0]),
             "coast seam");
-  bool clipped = false;
+  bool belowOldRim = false, clipped = false;
+  auto extra = box(15, polarSouth - 1, 17);
+  b.polygon(extra, true);
   for (auto p : a.views[0][Land].points) {
     auto ll = proj.geographic({p[0], p[1]});
-    require(ll.y() > rim - .251, "clip");
-    if (abs(ll.y() - rim + .25) < .001)
+    require(ll.y() > polarSouth - .251, "clip");
+    belowOldRim |= ll.y() < rim && ll.y() > polarSouth;
+    if (abs(ll.y() - polarSouth + .25) < .001)
       clipped = true;
   }
-  require(clipped, "missing clipped polygon");
+  require(clipped && belowOldRim, "missing expanded polar geometry");
   QTemporaryDir tmp;
   require(tmp.isValid(), "temporary directory");
   auto path = tmp.filePath("测试 land.shp");

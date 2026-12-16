@@ -1,3 +1,4 @@
+#include "dialog.h"
 #include "geodesy.h"
 #include "situation.h"
 #include <QtConcurrent>
@@ -16,6 +17,15 @@ void Situation::beginTool(Tool mode, QString origin) {
   current.clear();
   map->tool = mode;
   map->editingTool = editing = true;
+  if (mode == Tool::Ice || mode == Tool::Coordinates) {
+    page = Page::None;
+    panel->hide();
+    if (closed)
+      closed();
+    updatePrompt();
+    map->setFocus();
+    return;
+  }
   page = mode == Tool::Box     ? Page::Area
          : mode == Tool::Route ? Page::Route
                                : Page::Measure;
@@ -140,7 +150,7 @@ void Situation::renderArea() {
   panel->row("东北角", positionText({b.x(), north}, 3));
   if (ice && ice->regions) {
     auto info = ice->regions->distribution(a.x(), south, b.x(), north);
-    panel->section("USNIC   " + ice->iceDate.toString(Qt::ISODate));
+    panel->section("USNIC   " + map->iceSummary());
     panel->row("范围总面积", km2(info.totalKm2), "area");
     panel->row("冰区要素", QString::number(info.parts));
     panel->row("边缘冰区", km2(info.marginalKm2), "marginal");
@@ -177,7 +187,7 @@ void Situation::renderRoute() {
     length += distanceKm(map->points[i - 1], map->points[i]);
   panel->row("总长", km(length), "length");
   if (ice && ice->regions) {
-    panel->section("USNIC   " + ice->iceDate.toString(Qt::ISODate));
+    panel->section("USNIC   " + map->iceSummary());
     panel->row("经过冰区", "计算中…", "crosses");
     panel->row("边缘冰区", "—", "marginal");
     panel->row("密集冰区", "—", "pack");
@@ -220,7 +230,7 @@ void Situation::renderRoute() {
     panel->row(QString::number(++i), positionText(p, 3));
 }
 void Situation::coordinateDialog() {
-  QDialog d(host);
+  ConsoleDialog d(host);
   d.setWindowTitle("按经纬度查询");
   auto content = new QFormLayout(&d);
   auto box = [&](QString name, double max, double value) {
@@ -239,7 +249,7 @@ void Situation::coordinateDialog() {
     pos = t->state.ll;
   auto lon = box("经度（东正西负）", 180, pos.x()),
        lat = box("纬度（北正南负）", 90, pos.y());
-  auto ok = new QPushButton("查询并定位");
+  auto ok = d.button("查询并定位");
   content->addWidget(ok);
   connect(ok, &QPushButton::clicked, &d, &QDialog::accept);
   if (d.exec() == QDialog::Accepted) {
@@ -274,6 +284,8 @@ void Situation::toggleParticipant(QString id) {
     map->scenario.remove(id);
   else
     map->scenario.insert(id);
+  if (rowsChanged)
+    rowsChanged({id}, false);
   updateControls();
   map->redrawSymbols();
   if (page == Page::Detail)
@@ -284,6 +296,8 @@ void Situation::setOwn(QString id) {
   if (!t || t->kind != Kind::Ship)
     return;
   map->viewer.ownShip = map->viewer.ownShip == id ? QString() : id;
+  if (shipChanged)
+    shipChanged();
   select(id);
 }
 void Situation::toggleManaged(QString id) {
@@ -299,7 +313,7 @@ void Situation::distress(QString id) {
     return;
   QString issue, risk;
   if (!t->distress()) {
-    QDialog d(host);
+    ConsoleDialog d(host);
     d.setWindowTitle("标记模拟遇险");
     auto fields = new QFormLayout(&d);
     auto emergency = new QLineEdit;
@@ -308,7 +322,7 @@ void Situation::distress(QString id) {
     risks->setPlaceholderText("风险因素");
     fields->addRow("险情", emergency);
     fields->addRow("风险", risks);
-    auto ok = new QPushButton("标记遇险");
+    auto ok = d.button("标记遇险");
     fields->addWidget(ok);
     connect(ok, &QPushButton::clicked, &d, [&] {
       if (!emergency->text().trimmed().isEmpty())
@@ -323,6 +337,8 @@ void Situation::distress(QString id) {
              QMessageBox::Yes)
     return;
   manager.setDistress(id, issue, risk);
+  if (rowsChanged)
+    rowsChanged({id}, false);
   saveStatus();
   map->changed();
   select(id);
@@ -331,7 +347,7 @@ void Situation::draft(QString id) {
   auto t = manager.find(id);
   if (!t)
     return;
-  QDialog d(host);
+  ConsoleDialog d(host);
   d.setWindowTitle("发起通信 · 本地草稿");
   d.resize(400, 230);
   auto col = new QVBoxLayout(&d);
@@ -344,7 +360,7 @@ void Situation::draft(QString id) {
   edit->setPlaceholderText("输入通信内容");
   col->addWidget(edit);
   col->addWidget(new QLabel("仅保存本地草稿，尚未接入船岸通信。"));
-  auto ok = new QPushButton("保存草稿");
+  auto ok = d.button("保存草稿");
   col->addWidget(ok);
   connect(ok, &QPushButton::clicked, &d, &QDialog::accept);
   if (d.exec() == QDialog::Accepted)

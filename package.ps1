@@ -4,6 +4,8 @@ param(
     [string]$Qt="$PSScriptRoot/.deps/Qt"
 )
 $ErrorActionPreference='Stop'
+if(!$Gdal){$Gdal='D:\SDK\gdal'}
+if(!$PSBoundParameters.ContainsKey('Qt') -and $env:QTDIR){$Qt=$env:QTDIR}
 Push-Location $PSScriptRoot
 try {
     if(!(Test-Path -LiteralPath "$Gdal/share/gdal") -or !(Test-Path -LiteralPath "$Qt/sbom")) {
@@ -15,17 +17,20 @@ try {
                        '10m_physical/ne_10m_coastline.shp')) {
         if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw "Missing runtime file $file"}
     }
-    $destination=New-Item -ItemType Directory -Force -Path 'outputs/borelis02'
-    $zipPath=Join-Path $destination.FullName 'Borelis-02-win64.zip'
+    $version=(Get-Item -LiteralPath 'out/BorelisMap.exe').VersionInfo.ProductVersion
+    if($version -notmatch '^\d+\.\d+\.\d+$'){throw 'Build a versioned Release executable first'}
+    $name="Borelis-v$version"
+    $destination=New-Item -ItemType Directory -Force -Path "outputs/v$version"
+    $zipPath=Join-Path $destination.FullName "$name-win64.zip"
     $stream=[IO.File]::Open($zipPath,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::None)
     $archive=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create)
     function Add-BorelisEntry([string]$file,[string]$key){
         $source=(Get-Item -LiteralPath $file).FullName
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-            $archive,$source,"Borelis-02/$key",[IO.Compression.CompressionLevel]::Optimal) | Out-Null
+            $archive,$source,"$name/$key",[IO.Compression.CompressionLevel]::Optimal) | Out-Null
     }
     function Add-BorelisText([string]$key,[string]$text){
-        $entry=$archive.CreateEntry("Borelis-02/$key")
+        $entry=$archive.CreateEntry("$name/$key")
         $writer=[IO.StreamWriter]::new($entry.Open(),[Text.UTF8Encoding]::new($false))
         try {$writer.Write($text)} finally {$writer.Dispose()}
     }
@@ -47,19 +52,23 @@ try {
                 Add-BorelisEntry $file $file
             }
         }
-        foreach($file in 'examples/targets.json','examples/update.json','docs/usage.md','docs/targets-json.md',
+        foreach($file in 'examples/targets.json','examples/ship-drill.json','examples/update.json','docs/usage.md','docs/targets-json.md',
                          'docs/targets.schema.json','targets/schema.sql','third_party/LICENSE-earcut'){
             Add-BorelisEntry $file $file
         }
-        Add-BorelisText 'README.md' @'
-# Borelis 02 · Windows x64
+        Add-BorelisText 'README.md' @"
+# Borelis v$version · Windows x64
 
 完整解压后双击 [BorelisMap.exe](BorelisMap.exe)。请保留程序旁的 DLL、插件、share 和 10m_physical 目录。运行环境需要 x64 MSVC 运行库与 OpenGL 3.3 Core。
+
+拖动外环旋转海图，双击空白处进入或退出专注视图。按 Ctrl+F 搜索，按 1 / 2 切换投影。右侧工具列向下翻到底可打开「地图数据」和「更多工具」。
+
+按 D 载入独立演练样例，按 K 或 J 模拟求援，按 M 查看通信记录。右上角报警只在本机模拟。
 
 首次启动会载入 17 个演练目标，并尝试获取 USNIC 北极冰图。目标与事件均为模拟数据，仅供开发和演示，不能用于实船导航或救援调度。
 
 [操作指南](docs/usage.md) · [JSON 接口](docs/targets-json.md) · [全量快照](examples/targets.json) · [增量示例](examples/update.json)
-'@
+"@
         if(Test-Path -LiteralPath 'examples/Borelis-Targets.xlsx'){
             Add-BorelisEntry 'examples/Borelis-Targets.xlsx' 'examples/Borelis-Targets.xlsx'
         }

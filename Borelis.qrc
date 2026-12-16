@@ -1,0 +1,8 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="schema.sql">targets/schema.sql</file>
+    <file alias="targets.json">examples/targets.json</file>
+    <file alias="ship-drill.json">examples/ship-drill.json</file>
+    <file alias="test/update.json">examples/update.json</file>
+  </qresource>
+</RCC>

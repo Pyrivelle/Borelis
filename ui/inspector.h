@@ -13,6 +13,14 @@ public:
   int scrollPosition() const;
   void restoreScroll(int);
   void showBack(bool visible) { back->setVisible(visible); }
+  void pinLocation(QString id, std::function<void()> fn);
+  void setScale(double);
+  // Incoming layer/target data can rebuild the contents while a different
+  // pane is visible. Only user navigation should request a reveal.
+  [[nodiscard]] QScopedValueRollback<bool> refreshInPlace() {
+    return QScopedValueRollback<bool>(refreshing, true);
+  }
+  std::function<void()> opened;
   QLabel *note(QString text);
   QPushButton *action(QString text, std::function<void()> fn,
                       bool primary = false);
@@ -23,8 +31,11 @@ public:
 
 private:
   QWidget *body = nullptr;
-  QLabel *name, *subtitleLabel;
-  QPushButton *back;
+  QPushButton *back, *locate;
+  QVBoxLayout *layout;
+  bool refreshing = false;
+  std::function<void()> locateAction;
+  double scale = 1;
   QScrollArea *scroll;
   QVBoxLayout *column = nullptr;
   QHash<QString, QLabel *> fields;

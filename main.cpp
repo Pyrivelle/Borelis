@@ -1,11 +1,17 @@
+#include "console.h"
+#include "dialog.h"
 #include "ice.h"
-#include "situation.h"
+#include "shipdeck.h"
+#include "version.h"
 #include <QtConcurrent>
 #include <QtWidgets>
 #include <gdal_priv.h>
 using namespace borelis;
 #ifdef BORELIS_TESTS
 void exercise(Situation &, const QString &, QTextStream &);
+void dialTests();
+void exerciseConsole(Console &, Situation &, const QString &, QTextStream &);
+void exerciseShip(Console &, Situation &, const QString &, QTextStream &);
 #endif
 
 class Window : public QWidget {
@@ -17,21 +23,17 @@ public:
   bool loadingHistory = false;
   int historyRequest = 0;
   QString currentStatus, currentDetail;
-  QPushButton *liveButton, *dataButton;
-  void refreshLegend() {
-    legend->setVisible(width() >= 850 && iceButton->isChecked() &&
-                       bool(map->iceData()));
-  }
+  Console *console = nullptr;
+  QString iceStatus, iceTip;
   void resizeEvent(QResizeEvent *event) override {
     QWidget::resizeEvent(event);
-    bool compact = width() < 800;
-    polar->setText(compact ? "北极" : "北极圆图");
-    world->setText(compact ? "世界" : "世界展开图");
-    dataButton->setText(compact ? "数据  ▾" : "地图数据  ▾");
-    scene->compactToolbar(compact);
-    refreshLegend();
+    if (console)
+      console->setGeometry(rect());
   }
-  ~Window() override { delete scene; }
+  ~Window() override {
+    delete console;
+    delete scene;
+  }
   void closeEvent(QCloseEvent *event) override {
     try {
       scene->checkpoint();
@@ -46,56 +48,54 @@ public:
     ++historyRequest;
     if (loadingHistory) {
       loadingHistory = false;
-      status->clear();
+      console->setStatus({});
     }
     historic.reset();
-    liveButton->hide();
+    map->historicalIce = false;
     map->setIce(ice);
     scene->layerChanged(ice);
-    refreshLegend();
     iceMessage(currentStatus, currentDetail);
   }
   void loadHistory(QDate day) {
     int request = ++historyRequest;
     loadingHistory = true;
-    status->setText("正在读取历史冰图…");
+    console->setStatus("正在读取历史冰图…");
     auto worker = new QFutureWatcher<IceResult>(this);
-    connect(
-        worker, &QFutureWatcher<IceResult>::finished, this,
-        [this, worker, day, request] {
-          if (request != historyRequest) {
-            worker->deleteLater();
-            return;
-          }
-          loadingHistory = false;
-          auto r = worker->result();
-          worker->deleteLater();
-          status->clear();
-          if (!r.atlas) {
-            if (QCoreApplication::arguments().contains("--capture")) {
-              iceDetail = r.status + " " + r.detail;
-              return;
-            }
-            QMessageBox::warning(this, "未能载入指定日期",
-                                 day.toString(Qt::ISODate) + "  " + r.status +
-                                     "\n" + r.detail + "\n保留当前冰图。");
-            return;
-          }
-          historic = r.atlas;
-          map->setIce(historic);
-          scene->layerChanged(historic);
-          iceButton->setChecked(true);
-          refreshLegend();
-          liveButton->show();
-          iceStatus->setText("历史  " + day.toString(Qt::ISODate) + "  USNIC");
-          iceStatus->setToolTip(historic->info + "\n" + r.status + " " +
-                                r.detail);
-        });
+    connect(worker, &QFutureWatcher<IceResult>::finished, this,
+            [this, worker, day, request] {
+              if (request != historyRequest) {
+                worker->deleteLater();
+                return;
+              }
+              loadingHistory = false;
+              auto r = worker->result();
+              worker->deleteLater();
+              console->setStatus({});
+              if (!r.atlas) {
+                if (QCoreApplication::arguments().contains("--capture")) {
+                  iceDetail = r.status + " " + r.detail;
+                  return;
+                }
+                QMessageBox::warning(this, "未能载入指定日期",
+                                     day.toString(Qt::ISODate) + "  " +
+                                         r.status + "\n" + r.detail +
+                                         "\n保留当前冰图。");
+                return;
+              }
+              historic = r.atlas;
+              map->setIce(historic);
+              map->historicalIce = true;
+              scene->layerChanged(historic);
+              map->showIce(true);
+              iceStatus = "历史  " + day.toString(Qt::ISODate) + "  USNIC";
+              iceTip = historic->info + "\n" + r.status + " " + r.detail;
+              console->setIceStatus(iceStatus, iceTip);
+            });
     worker->setFuture(
         QtConcurrent::run(iceForDate, iceFolder(), day, !offlineMode));
   }
   void chooseHistory() {
-    QDialog d(this);
+    ConsoleDialog d(this);
     d.setWindowTitle("历史冰情");
     auto col = new QVBoxLayout(&d);
     col->addWidget(new QLabel("USNIC 每日北极冰图，优先读取本地缓存。"));
@@ -118,16 +118,13 @@ public:
     connect(list, &QListWidget::itemClicked, &d, [date](QListWidgetItem *i) {
       date->setDate(QDate::fromString(i->text().left(10), Qt::ISODate));
     });
-    auto go = new QPushButton(offlineMode ? "读取本地冰图" : "载入所选日期");
+    auto go = d.button(offlineMode ? "读取本地冰图" : "载入所选日期");
     col->addWidget(go);
     connect(go, &QPushButton::clicked, &d, &QDialog::accept);
     if (d.exec() == QDialog::Accepted)
       loadHistory(date->date());
   }
-  QPushButton *polar, *world;
-  QLabel *status = new QLabel;
   int generation = 0;
-  QLabel *iceStatus = new QLabel, *legend = new QLabel;
   QAction *refresh;
   MapData ice;
   bool checking = false;
@@ -138,10 +135,10 @@ public:
     if (historic)
       return;
     auto prefix = ice ? ice->iceDate.toString(Qt::ISODate) + " · " : "";
-    iceStatus->setText("USNIC  " + prefix + msg);
+    iceStatus = "USNIC  " + prefix + msg;
     iceDetail = detail;
-    iceStatus->setToolTip((ice ? ice->info + "\n" : "") + detail + "\n" +
-                          iceFolder());
+    iceTip = (ice ? ice->info + "\n" : "") + detail + "\n" + iceFolder();
+    console->setIceStatus(iceStatus, iceTip);
   }
   void applyIce(MapData a) {
     ice = a;
@@ -149,9 +146,7 @@ public:
       return;
     map->setIce(a);
     scene->layerChanged(a);
-    refreshLegend();
   }
-  QPushButton *iceButton;
   void updateIce(bool offline = false) {
     if (checking)
       return;
@@ -193,91 +188,25 @@ public:
     offlineMode = QCoreApplication::arguments().contains("--offline");
     scene = new Situation(this, map, dbPath);
     scene->selectDate = [this] { chooseHistory(); };
-    setWindowTitle("Borelis 02  ·  海上态势");
-    QSize initial(1380, 900);
-    if (!QCoreApplication::arguments().contains("--capture"))
+    setWindowTitle(QString("Borelis v%1  ·  北极搜救态势与船端演练")
+                       .arg(QCoreApplication::applicationVersion()));
+    QSize initial(1600, 900);
+    bool shots = QCoreApplication::arguments().contains("--capture");
+    if (!shots)
       initial = initial.boundedTo(
           QGuiApplication::primaryScreen()->availableGeometry().size() * .94);
     resize(initial);
-    setMinimumWidth(620);
+    setMinimumSize(620, 440);
+    if (shots)
+      setFixedSize(initial);
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-    auto bar = new QHBoxLayout;
-    bar->setContentsMargins(16, 10, 16, 10);
-    bar->setSpacing(6);
-    layout->addLayout(bar);
-    auto body = new QHBoxLayout;
-    body->setSpacing(0);
-    body->addWidget(map, 1);
-    layout->addLayout(body, 1);
-    auto foot = new QHBoxLayout;
-    foot->setContentsMargins(16, 0, 16, 0);
-    auto coord = new QLabel;
-    coord->setFixedSize(195, 30);
-    foot->addWidget(coord);
-    status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    status->setAlignment(Qt::AlignCenter);
-    foot->addWidget(status, 1);
-    legend->setText(
-        R"(<span style="background-color:#65c9cf;color:#123843;">&nbsp;边缘冰区&nbsp;</span>&nbsp;&nbsp;<span style="background-color:#f8fcff;color:#273d54;">&nbsp;密集冰区&nbsp;</span>)");
-    legend->hide();
-    foot->addWidget(legend);
-    foot->addSpacing(10);
-    foot->addWidget(iceStatus);
-    liveButton = new QPushButton("返回最新");
-    liveButton->hide();
-    foot->addWidget(liveButton);
-    connect(liveButton, &QPushButton::clicked, this, [this] { showLive(); });
-    layout->addLayout(foot);
-    map->report = [coord](QString s) { coord->setText(s); };
-    auto button = [&](QString s) {
-      auto b = new QPushButton(s);
-      b->setCursor(Qt::PointingHandCursor);
-      bar->addWidget(b);
-      return b;
-    };
-    polar = button("北极圆图");
-    world = button("世界展开图");
-    auto group = new QButtonGroup(this);
-    for (auto b : {polar, world}) {
-      b->setCheckable(true);
-      group->addButton(b);
-      b->setShortcut(b == polar ? Qt::Key_1 : Qt::Key_2);
-      connect(b, &QPushButton::clicked, this, [this, b] {
-        map->setWorld(b == world);
-        scene->projectionChanged();
-      });
-    }
-    polar->setChecked(true);
-    scene->switchProjection = [this](bool value) {
-      (value ? world : polar)->click();
-    };
-    bar->addSpacing(12);
-    auto home = button("复位");
-    home->setShortcut(Qt::Key_Home);
-    connect(home, &QPushButton::clicked, this, [this] {
-      map->following.clear();
-      map->reset();
-      scene->projectionChanged();
-    });
-    auto grid = button("经纬网");
-    grid->setCheckable(true);
-    grid->setChecked(true);
-    connect(grid, &QPushButton::toggled, map, &BorelisMapWidget::setGrid);
-    iceButton = button("冰区");
-    iceButton->setCheckable(true);
-    iceButton->setChecked(true);
-    iceButton->setToolTip("USNIC 每日北极冰区 · 青绿 1–8 成，冰白 8–10 成");
-    connect(iceButton, &QPushButton::toggled, this, [this](bool on) {
-      map->showIce(on);
-      refreshLegend();
-    });
+    layout->addWidget(map);
     auto menu = new QMenu(this);
-    scene->install(body, bar, foot, menu);
-    bar->addStretch();
-    dataButton = button("地图数据  ▾");
-    dataButton->setMenu(menu);
+    console = new Console(this, *scene, menu);
+    if (shots)
+      console->setAnimations(false);
+    console->showLatest = [this] { showLive(); };
     menu->addAction("历史冰情…", this, [this] { chooseHistory(); });
     refresh = menu->addAction("检查冰区更新", this, [this] {
       showLive();
@@ -302,19 +231,14 @@ public:
         specify(path);
     });
     setStyleSheet(R"(
- QWidget{background:#fff;color:#203748;font:14px "Microsoft YaHei UI";}
- QPushButton{background:#fff;border:1px solid #b7c7d3;border-radius:5px;padding:6px 10px;}
- QPushButton:hover,QMenu::item:selected{background:#e5f3ff;border-color:#619dca;color:#114f80;}
- QPushButton:checked{background:#186ba6;border-color:#186ba6;color:#fff;}
- QPushButton:checked:hover{background:#125e96;}
- QPushButton:pressed,QPushButton:checked:pressed,QPushButton:open{background:#104e7b;color:#fff;border-color:#104e7b;}
- QPushButton::menu-indicator{image:none;width:0px;}
- QPushButton:disabled{background:#f2f6f9;color:#7d8d9b;}
- QLabel{font-size:13px;color:#283f50;}
- QMenu{border:1px solid #c4d2dc;padding:4px;}
- QMenu::item{padding:8px 20px;}
- QLineEdit{background:#fff;border:1px solid #9cb5c8;padding:6px;}
- )");
+      QToolTip {background:#0b1115;color:#edf0ed;border:1px solid #859194;padding:5px;}
+      QMenu {background:#141a1d;color:#edf0ed;border:1px solid #728285;padding:5px;font:14px "Microsoft YaHei UI";}
+      QMenu::item {padding:8px 24px;}
+      QMenu::item:selected {background:#ffdb32;color:#14191b;}
+      QMenu::item:disabled {color:#819096;}
+      QMenu::separator {height:1px;background:#344348;margin:4px 8px;}
+      QDialog {font:14px "Microsoft YaHei UI";}
+    )");
   }
   void specify(QString path) {
     auto code = QInputDialog::getText(this, "指定源坐标系",
@@ -326,14 +250,14 @@ public:
     if (path.isEmpty())
       return;
     auto id = ++generation;
-    status->setText("正在读取地图…");
+    console->setStatus("正在读取地图…");
     auto w = new QFutureWatcher<MapData>(this);
     connect(w, &QFutureWatcher<MapData>::finished, this, [=] {
       auto a = w->result();
       w->deleteLater();
       if (id != generation)
         return;
-      status->clear();
+      console->setStatus({});
       if (!a->error.isEmpty()) {
         if (a->error.contains("缺少有效 .prj")) {
           QMessageBox::warning(this, "需要源坐标系", a->error);
@@ -346,8 +270,8 @@ public:
       QSettings settings;
       settings.setValue("path", a->path);
       settings.setValue("crs", crs);
-      status->setText(a->warning);
-      status->setToolTip(a->info);
+      console->setStatus(a->warning);
+      map->setAccessibleDescription(a->info);
       map->setData(a);
       scene->landChanged(a);
     });
@@ -398,22 +322,31 @@ void capture(Window &w, QString folder, QTextStream &out) {
   draw();
   out << " through GL ms " << timer.elapsed() << " DPR "
       << m->devicePixelRatioF() << "\n";
+#ifdef BORELIS_TESTS
+  if (QCoreApplication::arguments().contains("--ship-check")) {
+    exerciseShip(*w.console, *w.scene, folder, out);
+    return;
+  }
+#endif
+  if (QCoreApplication::arguments().contains("--matrix") &&
+      !QCoreApplication::arguments().contains("--exercise"))
+    return;
   snap("polar");
-  w.world->click();
+  w.console->setWorld(true);
   snap("world");
-  w.polar->click();
+  w.console->setWorld(false);
   m->focus({-169, 66.5}, 10);
   snap("bering");
   m->focus({16, 78}, 6);
   auto p = m->camera();
-  w.world->click();
+  w.console->setWorld(true);
   m->focus({30, -50}, 3);
   auto q = m->camera();
   draw();
   auto before = m->frames;
   timer.restart();
   for (int i = 0; i < 40; i++) {
-    (i % 2 ? w.world : w.polar)->click();
+    w.console->setWorld(i % 2);
     draw();
     auto c = i % 2 ? q : p;
     if (c.center != m->camera().center || c.zoom != m->camera().zoom ||
@@ -426,11 +359,11 @@ void capture(Window &w, QString folder, QTextStream &out) {
   if (m->frames - before < 40)
     throw QString("missing frame");
   m->reset();
-  w.resize(620, 870);
+  w.setFixedSize(620, 870);
   snap("narrow");
-  w.polar->click();
+  w.console->setWorld(false);
   m->reset();
-  w.resize(1500, 630);
+  w.setFixedSize(1500, 630);
   snap("wide");
 }
 int main(int argc, char **argv) {
@@ -440,21 +373,35 @@ int main(int argc, char **argv) {
   fmt.setSamples(4);
   QSurfaceFormat::setDefaultFormat(fmt);
   QApplication app(argc, argv);
+  auto uiFont = app.font();
+  uiFont.setStyleStrategy(QFont::NoSubpixelAntialias);
+  app.setFont(uiFont);
   app.setOrganizationName("Borelis");
   app.setApplicationName("BorelisMap");
+  app.setApplicationVersion(BORELIS_VERSION);
   auto dir = app.applicationDirPath();
   qputenv("PROJ_DATA", (dir + "/share/proj").toUtf8());
   qputenv("GDAL_DATA", (dir + "/share/gdal").toUtf8());
   qputenv("PROJ_NETWORK", "OFF");
   GDALAllRegister();
   auto args = app.arguments();
-  bool test = args.contains("--test"), shots = args.contains("--capture");
-  QFile log(dir + (test ? "/tests.log" : "/capture.log"));
+  bool test = args.contains("--test") || args.contains("--test-dial"),
+       shots = args.contains("--capture");
+  QFile log(dir + (args.contains("--test-dial") ? "/dial-tests.log"
+                   : test                       ? "/tests.log"
+                                                : "/capture.log"));
   if (test || shots)
     log.open(QIODevice::WriteOnly);
   QTextStream out(&log);
   try {
     if (test) {
+#ifdef BORELIS_TESTS
+      if (args.contains("--test-dial")) {
+        dialTests();
+        out << "PASS dial\n";
+        return 0;
+      }
+#endif
       geometryTests();
       iceTests();
       out << "PASS\n";
@@ -471,6 +418,8 @@ int main(int argc, char **argv) {
       throw QString("无法创建 OpenGL 3.3 上下文，请检查显卡驱动");
     if (!w.map->failure.isEmpty())
       throw w.map->failure;
+    if (args.contains("--ship-demo"))
+      w.console->deck->sample(true);
     if (shots) {
       if (args.contains("--ice") || args.contains("--offline")) {
         w.updateIce(args.contains("--offline"));
@@ -480,7 +429,7 @@ int main(int argc, char **argv) {
           app.processEvents();
           QThread::msleep(10);
         }
-        out << w.iceStatus->text() << " " << w.iceDetail << "\n";
+        out << w.iceStatus << " " << w.iceDetail << "\n";
         if (!w.ice || w.checking)
           throw QString("ice unavailable");
         out << w.ice->info << "\n";
@@ -488,9 +437,9 @@ int main(int argc, char **argv) {
       auto folder = args.value(args.indexOf("--capture") + 1, "shots");
       capture(w, folder, out);
 #ifdef BORELIS_TESTS
-      if (args.contains("--exercise")) {
-        w.resize(1380, 900);
-        w.polar->click();
+      if (args.contains("--exercise") || args.contains("--matrix")) {
+        w.setFixedSize(1600, 900);
+        w.console->setWorld(false);
         w.map->reset();
         app.processEvents();
         if (args.contains("--history-date")) {
@@ -506,16 +455,17 @@ int main(int argc, char **argv) {
             app.processEvents(QEventLoop::WaitForMoreEvents, 25);
           if (!w.historic || w.map->iceData()->iceDate != day)
             throw QString("Historical download failed ") + w.iceDetail;
-          out << "USNIC " << day.toString(Qt::ISODate) << " "
-              << w.iceStatus->toolTip() << Qt::endl;
+          out << "USNIC " << day.toString(Qt::ISODate) << " " << w.iceTip
+              << Qt::endl;
           app.processEvents();
           w.grab().save(folder + "/archive.png");
-          w.liveButton->click();
-          if (w.historic || w.map->iceData() != latest ||
-              w.liveButton->isVisible())
+          w.console->activate(Command::Latest);
+          if (w.historic || w.map->iceData() != latest || w.map->historicalIce)
             throw QString("restore latest");
         }
-        exercise(*w.scene, folder, out);
+        if (args.contains("--exercise"))
+          exercise(*w.scene, folder, out);
+        exerciseConsole(*w.console, *w.scene, folder, out);
       }
 #endif
       return 0;
